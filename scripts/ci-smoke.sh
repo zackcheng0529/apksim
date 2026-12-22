@@ -186,6 +186,16 @@ app_split_and_overlay() {
   fi
   grep -q "launch overlay added" "$OUT/overlay.log" || { echo "the test app added no launch overlay" >&2; exit 1; }
   grep first-frame "$OUT/overlay.log"
+  # A frame callback that posts itself again, started in Application.onCreate as performance SDKs do: the launch ran the
+  # main queue before its frames were paced, and never ended either (issue 1149).
+  MONITOR_NAME=apksim-frame-monitor-smoke-$$
+  if ! limit 300 docker run --rm --name "$MONITOR_NAME" --platform "$PLATFORM" -e APKSIM_LOGCAT=1 -v "$OUT:/work" "$IMAGE" \
+      --exit-after-first-frame --feature dev.apksim.testapp.frame_monitor app.apk > "$OUT/frame-monitor.log" 2>&1; then
+    docker rm -f "$MONITOR_NAME" >/dev/null 2>&1 || true
+    tail -20 "$OUT/frame-monitor.log"; echo "no first frame with a frame callback that posts itself again" >&2; exit 1
+  fi
+  grep -q "frame monitor started" "$OUT/frame-monitor.log" || { echo "the test app started no frame monitor" >&2; exit 1; }
+  grep first-frame "$OUT/frame-monitor.log"
 }
 app_manifest_and_late() {
   # What installing gives an app with everything in its manifest (testapks/manifest-fixture).

@@ -435,6 +435,9 @@ singleTask/singleTop activity is delivered to its onNewIntent. More of a device'
   skipping idle time, for suites written for a device whose timed UI must last (a banner that closes itself after
   5 s). By default Robolectric's Choreographer is not paused in a test run, so each frame asked for moves the clock
   15 ms and runs at once, and one Espresso check ran every frame of a running animation, closing the banner first.
+  An app whose Application starts an endless frame callback (a performance SDK's frame-rate monitor) can be tested with
+  the switch only: without it the setup's `setQualifiers` never returns, before the first test, nor would any later
+  `idle()` (issue 1149; not solved for the default clock).
   With the switch the Choreographer is paused as Host runs it, each frame asked for queues an asynchronous vsync
   message (`ShadowRealTimeDisplayEventReceiver`), a main-thread clock read moves the clock up to real time
   (`ShadowRealTimeSystemClock`), a looper held by a traversal's sync barrier waits up to 100 ms for that frame

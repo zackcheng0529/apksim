@@ -373,7 +373,7 @@ and backs the app's current data up first. Look at the plan with `--dry-run` bef
 |---|---|
 | `--instrument TEST.apk` | Run a test APK against the app ([below](instrumented-tests.md)) |
 | `-e KEY VALUE` | An instrumentation argument (`class`, `package`, or any your tests read) |
-| `--realtime-clock` | In test runs, the clock follows real time instead of skipping idle time |
+| `--realtime-clock` | In test runs, the clock follows real time instead of skipping idle time. Needed for an app that asks for frames without end from its start, such as one with a frame-rate monitor |
 | `--precise-waits on\|off\|auto` | With `--realtime-clock`, spin the last part of short waits where the OS wakes sleeps late (VM CI runners); `auto` probes and does nothing on a desktop Mac |
 | `--uia engine\|classic` | In test runs, UiAutomator's idle waits, gesture time and accessibility events decided in-process (`engine`, experimental: docs/uiautomator-engine.md); `classic` is the default |
 | `--start-activities` | In test runs, an activity the app starts comes up, as on a device, instead of only being recorded |

@@ -284,7 +284,13 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   shows drift; `scripts/timer-check.py` checks it.
 - Vsync uses `ShadowChoreographer.setPaused(true)` + frame delay 1 ms. The loop only advances the clock to 120 Hz
   grid lines while a frame is wanted (`lineAtOrBefore`). Unpaused Robolectric vsync spins forever on infinite
-  animations. Line k is at k * 1000 / hz ms rounded down, and `ms * hz / 1000` rounded down is not its inverse (8 ms
+  animations. So `Host.run` pauses it before anything there runs the main queue: `setQualifiers` does (Robolectric's
+  `changeDisplay` ends in `idle()`), and an Application whose onCreate had posted a frame callback that posts itself
+  again (a performance SDK's frame-rate monitor) kept the launch there for good, a black window and one busy core
+  (issue 1149; checked cold and warm with the test app's `frame_monitor` feature, test-app.md, and through `recreate`,
+  `process-death`, a rotation and a dark-mode switch, which find it paused). Nothing between onCreate and `Host.run`
+  runs the queue. A standby's warm-up does with it unpaused, but holds no app code. Test runs without
+  `--realtime-clock` still hang on such an app (instrumentation-tests.md). Line k is at k * 1000 / hz ms rounded down, and `ms * hz / 1000` rounded down is not its inverse (8 ms
   gives line 0): until 2026-11-05 the loop took the line it stood on for the one before, waited for a line already
   passed, and spun the main thread for the rest of every frame (a core, headless, whenever anything animated).
   `lineAtOrBefore(ms, hz)`/`lineAfter` are exact for every rate (checked for 1-120 Hz). On the 120 Hz grid, `paceInner`

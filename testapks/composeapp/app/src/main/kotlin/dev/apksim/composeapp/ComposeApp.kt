@@ -11,6 +11,7 @@ import android.provider.Settings
 import android.util.Log
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
+import android.view.Choreographer
 import android.view.Display
 import android.view.Gravity
 import android.view.WindowManager
@@ -67,6 +68,7 @@ open class ComposeApp : Application() {
     slotAtCreate = SlotStateActivity.describe(this)
     dataAtCreate = SlotStateActivity.describeData(this)
     if (packageManager.hasSystemFeature(LAUNCH_OVERLAY)) addLaunchOverlay()
+    if (packageManager.hasSystemFeature(FRAME_MONITOR)) monitorFrames()
     listenForTheNetwork()
     listenForFlags()
   }
@@ -161,7 +163,25 @@ open class ComposeApp : Application() {
     Log.i("ComposeApp", "launch overlay added")
   }
 
+  /**
+   * With `--feature dev.apksim.testapp.frame_monitor`: a frame callback that posts itself again from every frame, for as
+   * long as the process lives, as performance SDKs started in onCreate measure the frame rate. apksim emptied the main
+   * queue before its loop had the frames, each callback queued the next, and the launch never ended (issue 1149).
+   */
+  private fun monitorFrames() {
+    var frames = 0
+    val start = android.os.SystemClock.uptimeMillis()
+    Choreographer.getInstance().postFrameCallback(object : Choreographer.FrameCallback {
+      override fun doFrame(frameTimeNanos: Long) {
+        if (++frames == 30) Log.i("ComposeApp", "frame monitor: 30 frames in ${android.os.SystemClock.uptimeMillis() - start} ms")
+        Choreographer.getInstance().postFrameCallback(this)
+      }
+    })
+    Log.i("ComposeApp", "frame monitor started")
+  }
+
   companion object {
+    const val FRAME_MONITOR = "dev.apksim.testapp.frame_monitor"
     const val LAUNCH_OVERLAY = "dev.apksim.testapp.launch_overlay"
     const val CRASH_IN_ATTACH = "dev.apksim.testapp.crash_in_attach"
     /** ConnectivityManager's default network in Application.onCreate, or null before it ran. */
