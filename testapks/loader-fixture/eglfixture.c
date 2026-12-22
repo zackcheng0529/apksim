@@ -296,7 +296,8 @@ JNIEXPORT void JNICALL Java_dev_apksim_composeapp_EglFixture_throwAndRelease(JNI
 }
 
 // A window surface on [surface], with buffers of [fixed_w] x [fixed_h] (0: the window's own size): two frames of
-// draw_quarters, shown by the view once eglSwapBuffers returns, which leaves the context's state as it was.
+// draw_quarters, shown by the view once eglSwapBuffers returns, which leaves the context's state as it was. They have
+// the times 1 s and 1.1 s, which only an encoder's surface makes anything of (both are long past for a view's).
 static const char *window(JNIEnv *env, jobject surface, int fixed_w, int fixed_h, float alpha) {
   ANativeWindow *native = ANativeWindow_fromSurface(env, surface);
   if (!native) FAIL("ANativeWindow_fromSurface returned NULL");
@@ -332,10 +333,15 @@ static const char *window(JNIEnv *env, jobject surface, int fixed_w, int fixed_h
       r = "eglGetCurrentSurface is not the window surface";
     } else {
       GLint alignment = 0;
+      PFNEGLPRESENTATIONTIMEANDROIDPROC time = (PFNEGLPRESENTATIONTIMEANDROIDPROC)eglGetProcAddress("eglPresentationTimeANDROID");
+      if (!time) r = "eglGetProcAddress(eglPresentationTimeANDROID) is NULL";
       glPixelStorei(GL_PACK_ALIGNMENT, 8);  // pads the rows of an odd width, for whoever reads them
       for (int frame = 0; frame < 2 && !r; frame++) {
         draw_quarters(width, height, alpha);
-        if (!eglSwapBuffers(e.display, egl)) {
+        if (!time(e.display, egl, 1000000000LL + frame * 100000000LL)) {
+          snprintf(err, sizeof err, "eglPresentationTimeANDROID failed: 0x%x", eglGetError());
+          r = err;
+        } else if (!eglSwapBuffers(e.display, egl)) {
           snprintf(err, sizeof err, "eglSwapBuffers failed: 0x%x", eglGetError());
           r = err;
         }

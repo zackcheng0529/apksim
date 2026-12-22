@@ -1,9 +1,6 @@
 package dev.apksim.video;
 
 import android.graphics.Bitmap;
-import android.graphics.Canvas;
-import android.graphics.Rect;
-import android.graphics.SurfaceTexture;
 import android.media.MediaRecorder;
 import android.os.SystemClock;
 import android.view.Surface;
@@ -11,7 +8,6 @@ import dev.apksim.Descriptors;
 import java.io.File;
 import java.io.FileDescriptor;
 import java.io.IOException;
-import java.nio.ByteBuffer;
 import java.util.Arrays;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
@@ -29,8 +25,11 @@ public class ShadowSimMediaRecorder extends ShadowMediaRecorder {
   private Mp4Writer writer;
   private Mp4Writer.Track pictures, audio;
   private H264Encoder encoder;
-  private Input surface;
-  private byte[] pixels;
+  private InputSurface surface, persistent;
+  /** The app's monotonic clock at start(), and at the last resume(): see {@link #timeUs(long)}. */
+  private long startedNanos;
+  private boolean toldEarly;
+  private final InputSurface.Taker taker = this::frame;
   private IOException failure;
 
   protected boolean hasAudio() { return sound; }
@@ -75,6 +74,7 @@ public class ShadowSimMediaRecorder extends ShadowMediaRecorder {
         if (encoder == null) throw new IOException("no H.264 encoder");
         pictures = new Mp4Writer.Track("video/avc", w, h, 0, 0, new byte[0][]);
         writer.tracks.add(pictures);
+        if (persistent != null) (surface = persistent).take(taker, w, h);
       }
       if (sound) {
         int rate = getAudioSamplingRate() <= 0 ? 48000 : getAudioSamplingRate();
@@ -101,14 +101,22 @@ public class ShadowSimMediaRecorder extends ShadowMediaRecorder {
   @Implementation
   protected synchronized Surface getSurface() {
     if (pictures == null) throw new IllegalStateException("no prepared video source");
-    if (surface == null) surface = new Input(this, pictures.width, pictures.height);
-    return surface;
+    if (surface == null) surface = new InputSurface(taker, pictures.width, pictures.height);
+    return surface.surface;
+  }
+
+  @Implementation
+  protected synchronized void native_setInputSurface(Surface surface) {
+    if (writer != null) throw new IllegalStateException("already prepared");
+    persistent = InputSurface.of(surface);
+    if (persistent == null) throw new IllegalArgumentException("the Surface is released");
   }
 
   @Implementation
   protected synchronized void start() {
     if (writer == null || getState() == STATE_RECORDING) throw new IllegalStateException("not prepared");
     started = SystemClock.elapsedRealtimeNanos();
+    startedNanos = System.nanoTime();
     super.start();
   }
 
@@ -124,7 +132,10 @@ public class ShadowSimMediaRecorder extends ShadowMediaRecorder {
 
   @Implementation protected synchronized void resume() {
     if (getState() != STATE_RECORDING) throw new IllegalStateException("not recording");
-    if (paused) started = SystemClock.elapsedRealtimeNanos();
+    if (paused) {
+      started = SystemClock.elapsedRealtimeNanos();
+      startedNanos = System.nanoTime();
+    }
     paused = false;
   }
 
@@ -134,24 +145,35 @@ public class ShadowSimMediaRecorder extends ShadowMediaRecorder {
     return H264Encoder.open(getVideoWidth(), getVideoHeight(), Math.max(128, rate / 1000));
   }
 
-  private synchronized void frame(Input from, Bitmap b) {
-    if (surface != from || getState() != STATE_RECORDING || paused || failure != null) return;
-    long us = timeUs();
-    if (pictures.count > 0 && us <= pictures.pts[pictures.count - 1]) return;
-    if (b.getWidth() != pictures.width || b.getHeight() != pictures.height) {
-      Bitmap scaled = Bitmap.createScaledBitmap(b, pictures.width, pictures.height, true);
-      try { frame(from, scaled); } finally { scaled.recycle(); }
+  /**
+   * Where in the movie a picture its producer gave a time belongs: how long after start() (or resume()) that is, less than 0 for one
+   * from before. An app may read either of two clocks here, System.nanoTime() or the device's (SystemClock),
+   * where a device has one: the picture's is the one it is nearer to.
+   */
+  private long timeUs(long ns) {
+    if (ns == InputSurface.NOW) return timeUs();
+    boolean nanos = Math.abs(ns - System.nanoTime()) < Math.abs(ns - SystemClock.elapsedRealtimeNanos());
+    long since = ns - (nanos ? startedNanos : started);
+    return since < 0 ? -1 : (elapsed + since) / 1000;
+  }
+
+  private synchronized void frame(Bitmap b, long timeNs) {
+    if (surface == null || getState() != STATE_RECORDING || paused || failure != null) return;
+    long us = timeUs(timeNs);
+    if (us < 0) {
+      // As Android's recorder does ("skip-frames-before", MediaCodecSource): times that count from 0 record nothing.
+      if (!toldEarly) System.err.println("[apksim] MediaRecorder: a picture with a time from before start() is left out, as on a device");
+      toldEarly = true;
       return;
     }
-    if (pixels == null || pixels.length != b.getByteCount()) pixels = new byte[b.getByteCount()];
-    b.copyPixelsToBuffer(ByteBuffer.wrap(pixels));
-    byte[] unit = encoder.encode(pixels, b.getRowBytes(), us, pictures.count == 0);
+    if (pictures.count > 0 && us <= pictures.pts[pictures.count - 1]) return;
+    byte[] unit = encoder.encode(b, us, pictures.count == 0);
     // A real-time encoder can drop a frame under load. As in FrameStream,
     // recover at a keyframe so later pictures never depend on the missing one.
     if (unit == null) {
       encoder.close();
       encoder = openEncoder();
-      if (encoder != null) unit = encoder.encode(pixels, b.getRowBytes(), us, true);
+      if (encoder != null) unit = encoder.encode(b, us, true);
     }
     if (unit == null || unit.length < 2) { failure = new IOException("H.264 encode failed"); return; }
     byte[] data = Arrays.copyOfRange(unit, 1, unit.length);
@@ -164,7 +186,16 @@ public class ShadowSimMediaRecorder extends ShadowMediaRecorder {
   }
 
   @Implementation
-  protected synchronized void stop() {
+  protected void stop() {
+    Surface own = ownSurface();
+    try {
+      finish();
+    } finally {
+      dropFrames(own);
+    }
+  }
+
+  private synchronized void finish() {
     if (getState() != STATE_RECORDING) throw new IllegalStateException("not recording");
     try {
       if (failure != null) throw failure;
@@ -189,60 +220,50 @@ public class ShadowSimMediaRecorder extends ShadowMediaRecorder {
     }
   }
 
-  @Implementation protected synchronized void reset() { clear(); super.reset(); }
-  @Implementation protected synchronized void release() { clear(); super.release(); }
+  @Implementation
+  protected void reset() {
+    Surface own = ownSurface();
+    synchronized (this) {
+      clear();
+      super.reset();
+    }
+    dropFrames(own);
+  }
+
+  @Implementation
+  protected void release() {
+    Surface own = ownSurface();
+    synchronized (this) {
+      clear();
+      super.release();
+    }
+    dropFrames(own);
+  }
+
+  /** The Surface made here (getSurface), or null. */
+  private synchronized Surface ownSurface() {
+    return surface == null || surface == persistent ? null : surface.surface;
+  }
+
+  /** Once [own] is closed: the pictures a Canvas drew into it. Without this object's lock, which a posted Canvas waits for. */
+  private void dropFrames(Surface own) {
+    if (own != null && ownSurface() != own) ShadowSimSurface.dropFrames(own);
+  }
 
   private void clear() {
-    if (surface != null) surface.release();
+    if (surface != null && surface == persistent) surface.leave(taker);
+    else if (surface != null) surface.close();
     if (encoder != null) encoder.close();
     if (writer != null) try { writer.close(); } catch (IOException ignored) {}
-    surface = null;
+    surface = persistent = null;
     encoder = null;
     writer = null;
     pictures = audio = null;
-    pixels = null;
     fd = null;
     path = null;
     failure = null;
     privacy = null;
     elapsed = rotation = 0;
-    paused = sound = video = false;
-  }
-
-  /** Camera2 and Canvas use the same encoder. The producer owns the bitmap until post returns. */
-  public static final class Input extends Surface {
-    private final ShadowSimMediaRecorder owner;
-    public final int width, height;
-    private final SurfaceTexture texture;
-    private Bitmap bitmap;
-    private Canvas canvas;
-    private Input(ShadowSimMediaRecorder owner, int w, int h) {
-      this(owner, w, h, new SurfaceTexture(false));
-    }
-    private Input(ShadowSimMediaRecorder owner, int w, int h, SurfaceTexture texture) {
-      super(texture);
-      this.texture = texture;
-      this.owner = owner;
-      width = w;
-      height = h;
-    }
-    public void post(Bitmap b) { owner.frame(this, b); }
-    @Override public Canvas lockCanvas(Rect dirty) {
-      if (canvas != null || !isValid()) throw new IllegalStateException();
-      if (bitmap == null) bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-      return canvas = new Canvas(bitmap);
-    }
-    @Override public Canvas lockHardwareCanvas() { return lockCanvas(null); }
-    @Override public void unlockCanvasAndPost(Canvas c) {
-      if (canvas == null || canvas != c) throw new IllegalArgumentException();
-      canvas = null;
-      post(bitmap);
-    }
-    @Override public void release() {
-      if (bitmap != null) bitmap.recycle();
-      bitmap = null;
-      super.release();
-      texture.release();
-    }
+    paused = sound = video = toldEarly = false;
   }
 }

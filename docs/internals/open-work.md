@@ -81,7 +81,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   with a `vpcC` format description built from each key frame's header, as WebM gives no codec data; libavcodec in a Linux
   image built with `VIDEO_DECODERS=h264,vp9`; `selftest work/media/clip.ivf`; listed on the Mac without a probe, as a trial session costs ~85 ms of a cold launch: a
   codec's configure makes it and logs when the system has none), AAC and MP3 (on Linux H.264 only for video, HEVC and VP9 as build options; AAC and MP3 are libavcodec's there, with no audio output); Opus decodes and AAC-LC and H.264 encode since
-  issue 958 (media.md "Encoders"; not from an input Surface); AV1 and VP8 video and Vorbis and FLAC audio are not listed (the owner's app needs
+  issue 958 (media.md "Encoders"; H.264 from an input Surface too, where OpenGL draws); AV1 and VP8 video and Vorbis and FLAC audio are not listed (the owner's app needs
   none of them).
 - Layer-content RenderEffects run on Metal (`GpuRenderNode`). On the owner's app, fps with them on the CPU → on
   Metal: a camera page 49 → 130, a weather screen 23 → 86, a map screen 8.6 → 30, and panning the map 26 → 64-73 once

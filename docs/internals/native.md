@@ -642,8 +642,8 @@ native code (issues 899 and 1010), which makes its context and draws into a view
   window frames in a TextureView, an odd fixed size, alpha 0 in an opaque view, software buffers (RGBA and RGBX), a render thread, two users of the display, Java's window as native code ends it, a picture still being read, a pending exception of the app's, one window for one Surface (its size and format, two EGL surfaces on it, four threads), 200 surfaces destroyed during a swap. `scripts/native-gl-check.py` (by hand): the test app's
   `apksim://nativegl` in a running instance, its pixels, 120 frames a second, a rotation, back and again. `native-stubs-check.py` has the stubs' side.
 - *Not done*: Linux (Mesa is there for Java only: the names stay missing imports). The frame is read back on the thread that swaps, and there is one lock for all contexts, so an engine's IO thread waits for its raster thread. Android's native fences, `AHardwareBuffer` and
-  `eglCreateImageKHR` on one, `EGL_ANDROID_presentation_time` (accepted, not kept), window colour spaces. A pbuffer's EGL_WIDTH is 0 until something is drawn into it
-  (ANGLE's; a window's is right). Frames for a Surface no view shows (an ImageReader's, an encoder's) go nowhere. Java's EGL14 in a plain launch is still a stand-in beside a real native EGL
+  `eglCreateImageKHR` on one, window colour spaces. A pbuffer's EGL_WIDTH is 0 until something is drawn into it
+  (ANGLE's; a window's is right). Frames for an ImageReader's Surface go nowhere; an encoder's get there, with `eglPresentationTimeANDROID`'s time, which nothing else uses (media.md "Encoders"; `MediaCodecsTest`). Java's EGL14 in a plain launch is still a stand-in beside a real native EGL
   unless `--gles on`. Not compared with a device.
 
 ## Checking an APK before launch

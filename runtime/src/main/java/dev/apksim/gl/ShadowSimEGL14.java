@@ -7,6 +7,7 @@ import android.opengl.EGLDisplay;
 import android.opengl.EGLObjectHandle;
 import android.opengl.EGLSurface;
 import dev.apksim.video.EglWindow;
+import dev.apksim.video.InputSurface;
 import dev.apksim.video.VideoSurfaces;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
@@ -20,7 +21,7 @@ import org.robolectric.util.ReflectionHelpers.ClassParameter;
 /**
  * android.opengl.EGL14 on a real EGL (see {@link Gl}); Robolectric's stand-ins where there is none. Handles are the
  * native pointers, as on a device, and the EGL_NO_* objects have handle 0. A window surface (there is no GLES
- * window to draw into here) is a pbuffer of the same size, whose frames a view's window shows ({@link EglWindow}).
+ * window to draw into here) is a pbuffer of the same size, whose frames a view shows or an encoder takes ({@link EglWindow}).
  */
 @Implements(EGL14.class)
 public class ShadowSimEGL14 extends ShadowEGL14 {
@@ -44,6 +45,17 @@ public class ShadowSimEGL14 extends ShadowEGL14 {
 
   private static <T extends EGLObjectHandle> T handle(Class<T> type, long h) {
     return ReflectionHelpers.callConstructor(type, ClassParameter.from(long.class, h));
+  }
+
+  /** Android's own extensions (EGLExt) of these surfaces: the time of a window's next pictures. */
+  @Implements(android.opengl.EGLExt.class)
+  public static class Extensions {
+    @Implementation
+    protected static boolean eglPresentationTimeANDROID(EGLDisplay display, EGLSurface surface, long time) {
+      if (surface == null || surface.getNativeHandle() == 0) return false;
+      EglWindow.time(surface.getNativeHandle(), time);
+      return true;
+    }
   }
 
   private static MemorySegment ptr(EGLObjectHandle h) {
@@ -332,8 +344,14 @@ public class ShadowSimEGL14 extends ShadowEGL14 {
     if (s.getNativeHandle() != 0 && shown(win)) {
       SWAPPED.put(s.getNativeHandle(), System.nanoTime());
     }
+    if (!on() && win instanceof android.view.Surface to && InputSurface.of(to) != null && !toldNoGl) {
+      toldNoGl = true;
+      System.err.println("[apksim] an encoder's Surface is drawn into with OpenGL, which draws nothing here: its video stays empty (--gles on)");
+    }
     return s;
   }
+
+  private static volatile boolean toldNoGl;
 
   /** Whether the display takes a window's frames: not a video encoder's, an ImageReader's or a lone SurfaceTexture's. */
   private static boolean shown(Object win) {
@@ -439,6 +457,7 @@ public class ShadowSimEGL14 extends ShadowEGL14 {
   @Implementation
   protected static boolean eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
     awaitDisplay(surface);
+    if (surface != null) EglWindow.awaitRoom(surface.getNativeHandle());
     if (!on()) return ShadowEGL14.eglSwapBuffers(dpy, surface);
     boolean swapped = ok(Gl.call("eglSwapBuffers", "IPP", ptr(dpy), ptr(surface)));
     if (swapped && surface != null) EglWindow.swapped(surface.getNativeHandle());

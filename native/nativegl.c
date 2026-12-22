@@ -75,7 +75,7 @@ void nativegl_init(void *jenv) {
   m_size = !m_open ? NULL : (*env)->GetStaticMethodID(env, c, "size", "(Ljava/lang/Object;)J");
   m_format = !m_size ? NULL : (*env)->GetStaticMethodID(env, c, "format", "(Ljava/lang/Object;)I");
   m_covers = !m_format ? NULL : (*env)->GetStaticMethodID(env, c, "covers", "(Ljava/lang/Object;)Z");
-  m_post = !m_covers ? NULL : (*env)->GetStaticMethodID(env, c, "post", "(Ljava/lang/Object;Ljava/nio/ByteBuffer;II)J");
+  m_post = !m_covers ? NULL : (*env)->GetStaticMethodID(env, c, "post", "(Ljava/lang/Object;Ljava/nio/ByteBuffer;IIJ)J");
   m_close = !m_post ? NULL : (*env)->GetStaticMethodID(env, c, "close", "(Ljava/lang/Object;)V");
   m_bgra = !m_close ? NULL : (*env)->GetStaticMethodID(env, c, "bgra", "()Z");
   m_surface = !m_bgra ? NULL : (*env)->GetStaticMethodID(env, c, "surface", "(Ljava/lang/Object;)Landroid/view/Surface;");
@@ -301,8 +301,11 @@ typedef struct WinSurface {
   EGLContext checked;  // the context `es3` and `bgra_read` were read for
   int es3, bgra_read;
   int interval;  // eglSwapInterval: 0 does not wait for the display
+  int64_t time;  // eglPresentationTimeANDROID's, for each swap from then on; NO_TIME: when it is swapped
   uint64_t pace_ns, last_swap;
 } WinSurface;
+
+#define NO_TIME INT64_MIN  // NATIVE_WINDOW_TIMESTAMP_AUTO, InputSurface.NOW
 
 static Window *windows;
 static WinSurface *surfaces;
@@ -390,10 +393,10 @@ static int covers(JNIEnv *env, Window *w) {
   return !threw(env, "native window") && r;
 }
 
-// Hands [w] x [h] pixels in a Bitmap's byte order to the view; the display's frame time in ns, 0 when nothing waits
+// Hands [w] x [h] pixels in a Bitmap's byte order to the view, or with their time to the encoder; the display's frame time in ns, 0 when nothing waits
 // for one (a test run, a Surface no view shows).
-static uint64_t post(JNIEnv *env, Window *w, jobject buffer, int width, int height) {
-  jvalue a[4] = {{.l = w->java}, {.l = buffer}, {.i = width}, {.i = height}};
+static uint64_t post(JNIEnv *env, Window *w, jobject buffer, int width, int height, int64_t time) {
+  jvalue a[5] = {{.l = w->java}, {.l = buffer}, {.i = width}, {.i = height}, {.j = time}};
   jlong pace = (*env)->CallStaticLongMethodA(env, helper, m_post, a);
   return threw(env, "ANativeWindow") || pace < 0 ? 0 : (uint64_t)pace;
 }
@@ -588,7 +591,7 @@ static int32_t w_post(JNIEnv *env, Window *w) {
     if (local) (*env)->DeleteLocalRef(env, local);
     if (threw(env, "ANativeWindow_unlockAndPost") || !w->posted_buffer) return -ENOMEM;
   }
-  post(env, w, w->posted_buffer, w->bits_w, w->bits_h);
+  post(env, w, w->posted_buffer, w->bits_w, w->bits_h, NO_TIME);
   return 0;
 }
 
@@ -769,6 +772,7 @@ static EGLSurface e_create_window_surface(EGLDisplay display, EGLConfig config, 
   ws->w = width;
   ws->h = height;
   ws->interval = 1;
+  ws->time = NO_TIME;
   ws->refs = 1;
   pthread_mutex_lock(&lock);
   if (format) w->format = format;  // the window's while the surface is there, as Android's libEGL has it
@@ -1018,7 +1022,7 @@ static EGLBoolean e_swap_buffers(EGLDisplay display, EGLSurface surface) {
   } else {
     JNIEnv *env = env_for_call();
     jthrowable app = hold(env);
-    if (env && read_frame(env, ws)) ws->pace_ns = post(env, ws->window, ws->buffer, ws->w, ws->h);
+    if (env && read_frame(env, ws)) ws->pace_ns = post(env, ws->window, ws->buffer, ws->w, ws->h, ws->time);
     let_go(env, app);
     await_display(ws);
     follow_window(ws);
@@ -1041,7 +1045,15 @@ static EGLBoolean e_swap_interval(EGLDisplay display, EGLint interval) {
   return EGL_TRUE;
 }
 
-// Nothing schedules frames by time, and every frame is read whole.
+// Only an encoder reads the time: nothing schedules a view's frames by it.
+static EGLBoolean e_presentation_time(EGLDisplay display, EGLSurface surface, int64_t time) {
+  (void)display;
+  WinSurface *ws = surface_use(surface);
+  if (ws) ws->time = time, surface_done(ws);
+  return EGL_TRUE;
+}
+
+// Every frame is read whole.
 static EGLBoolean e_true(void) { return EGL_TRUE; }
 
 static void *override_lookup(const char *name);
@@ -1066,7 +1078,7 @@ static const struct { const char *name; void *fn; } overrides[] = {
     {"eglMakeCurrent", (void *)e_make_current}, {"eglGetCurrentSurface", (void *)e_get_current_surface},
     {"eglGetCurrentContext", (void *)e_get_current_context}, {"eglSwapBuffers", (void *)e_swap_buffers},
     {"eglSwapBuffersWithDamageKHR", (void *)e_swap_with_damage}, {"eglSwapBuffersWithDamageEXT", (void *)e_swap_with_damage},
-    {"eglSwapInterval", (void *)e_swap_interval}, {"eglPresentationTimeANDROID", (void *)e_true},
+    {"eglSwapInterval", (void *)e_swap_interval}, {"eglPresentationTimeANDROID", (void *)e_presentation_time},
     {"eglSetDamageRegionKHR", (void *)e_true}, {"eglGetError", (void *)e_get_error},
     {"eglGetProcAddress", (void *)e_get_proc_address}, {"eglReleaseThread", (void *)e_release_thread},
     {"ANativeWindow_fromSurface", (void *)w_from_surface}, {"ANativeWindow_acquire", (void *)w_acquire},

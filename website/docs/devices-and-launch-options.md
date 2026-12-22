@@ -311,7 +311,7 @@ never come.
 | `--audio on\|mute\|off` | `mute` keeps the timing and plays silence; `off` lists no AAC, MP3 or Opus codecs |
 | `--anim-scale N` | The animator duration scale from the start: 0 jumps animations to their end, 10 slows them. In test runs it is set again at each test's setup |
 | `--ui-inspect names,recompositions,attributes` | Turn on parts of the [UI inspection](ui-inspection.md) before the first screen: composables' names and call sites, recomposition counts, views' XML attributes. Without it each is a control command followed by `recreate` |
-| `--gles on\|off` | OpenGL ES for Java and Kotlin code, and for native code in a context they made current, offscreen and in a `TextureView`; in running instances also in a `SurfaceView` or `GLSurfaceView`, which stay blank with `--instrument` (on in test runs by default; off falls back to Robolectric's stand-ins, which draw nothing, and takes native EGL from native code on a Mac) |
+| `--gles on\|off` | OpenGL ES for Java and Kotlin code, and for native code in a context they made current, offscreen and in a `TextureView`; in running instances also in a `SurfaceView` or `GLSurfaceView`, which stay blank with `--instrument`. `MediaCodec`'s H.264 encoder lists `COLOR_FormatSurface` and takes an input Surface only where this is on (on in test runs by default; off falls back to Robolectric's stand-ins, which draw nothing, and takes native EGL from native code on a Mac) |
 
 **`--max-fps`** keeps animations at their speed in fewer frames, and the app still sees the display's refresh
 rate. It is the biggest saving for many headless instances: the test app's Shader tab costs about 0.7 of a core at

@@ -9,12 +9,13 @@ import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.util.HexFormat;
 import java.util.Random;
 
 /**
  * scripts/check-media-probe.sh: {@link MediaProbe} on synthetic files of known durations (none 1000 ms, the fallback),
  * a non-MP3 that holds MP3-like bytes, and {@link ShadowSimMediaPlayer}'s descriptor probe on an interrupted thread,
- * which must leave the app's descriptor open and the flag set; {@link OggOpus} on files put together page by page.
+ * which must leave the app's descriptor open and the flag set; {@link OggOpus} and {@link WebM} on files put together piece by piece.
  * Exits 1 on any failure.
  */
 public final class MediaProbeCheck {
@@ -30,6 +31,7 @@ public final class MediaProbeCheck {
     expect("mp3-like bytes in noise fall back", noise(), MediaProbe.UNKNOWN_MS);
     expect("garbage falls back", new byte[] {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13}, MediaProbe.UNKNOWN_MS);
     opusPages();
+    webm();
     interruptedProbe();
     if (failures > 0) {
       System.out.println(failures + " media probe check(s) failed");
@@ -110,6 +112,114 @@ public final class MediaProbeCheck {
         break;
       }
     }
+  }
+
+  /** A WebM as it is streamed (segment and clusters of unknown length), with each way a block's frames may be laced. */
+  private static void webm() throws Exception {
+    byte[] head = {'O', 'p', 'u', 's', 'H', 'e', 'a', 'd', 1, 2, 0x38, 1, (byte) 0x80, (byte) 0xbb, 0, 0, 0, 0, 0};
+    Random random = new Random(5);
+    byte[][] frames = new byte[13][];
+    int[] sizes = {300, 40, 600, 7, 100, 90, 400, 64, 64, 64, 5, 5000, 20};
+    for (int i = 0; i < frames.length; i++) random.nextBytes(frames[i] = new byte[sizes[i]]);
+    ByteArrayOutputStream f = new ByteArrayOutputStream();
+    f.writeBytes(element(0x1a45dfa3, element(0x4282, ascii("webm"))));
+    f.writeBytes(HexFormat.of().parseHex("1853806701ffffffffffffff"));  // the segment, for as long as it lasts
+    f.writeBytes(element(0x1549a966, element(0x2ad7b1, new byte[] {0x0f, 0x42, 0x40}), element(0x4489, ByteBuffer.allocate(4).putFloat(1234).array())));
+    f.writeBytes(element(0x1654ae6b,
+        element(0xae, element(0xd7, new byte[] {1}), element(0x86, ascii("S_TEXT/UTF8"))),
+        element(0xae, element(0xd7, new byte[] {2}), element(0x86, ascii("A_OPUS")), element(0x63a2, head), element(0x56aa, new byte[] {0x63, 0x2e, (byte) 0xa0}),
+            element(0x56bb, new byte[] {4, (byte) 0xc4, (byte) 0xb4, 0}), element(0xe1, element(0xb5, ByteBuffer.allocate(8).putDouble(48000).array()), element(0x9f, new byte[] {2}))),
+        element(0xae, element(0xd7, new byte[] {3}), element(0x86, ascii("V_VP9")), element(0xe0, element(0xb0, new byte[] {1, 64}), element(0xba, new byte[] {(byte) 240})))));
+    f.writeBytes(HexFormat.of().parseHex("1f43b675ff"));  // a cluster, until the next
+    f.writeBytes(element(0xe7, new byte[] {0}));
+    f.writeBytes(element(0xa3, block(2, 0, 0x80, frames[0])));
+    f.writeBytes(element(0xa3, block(1, 5, 0x80, ascii("a subtitle"))));
+    f.writeBytes(element(0xa3, block(2, 20, 0x82, new byte[] {2, 40, (byte) 255, (byte) 255, 90}, frames[1], frames[2], frames[3])));  // Xiph
+    f.writeBytes(element(0xa0, element(0xa1, block(3, 33, 0, frames[11]))));  // a key frame: it refers to no other
+    f.writeBytes(HexFormat.of().parseHex("1f43b67501ffffffffffffff"));
+    f.writeBytes(element(0xe7, new byte[] {1, 0}));
+    f.writeBytes(element(0xa3, block(2, -16, 0x86, new byte[] {2, 0x41, (byte) 0x90, 0x5e, (byte) 0xc9}, frames[6], frames[5], frames[4])));  // EBML: 400, 310 less
+    f.writeBytes(element(0xa3, block(2, 4, 0x84, new byte[] {2}, frames[7], frames[8], frames[9])));  // all the same
+    f.writeBytes(element(0xa0, element(0xa1, block(3, 10, 0, frames[12])), element(0xfb, new byte[] {-33})));
+    f.writeBytes(element(0x1c53bb6b, ascii("cues")));
+    f.writeBytes(element(0xa3, block(2, 24, 0x80, frames[10])));
+    byte[] file = f.toByteArray();
+    check("a webm", WebM.looksLike(source(file)) && !Mp4.looksLike(source(file)), "known by its first bytes");
+    Mp4 m = WebM.read(source(file));
+    check("its tracks, but for the subtitles", m.tracks.size() == 2 && m.tracks.get(0).mime.equals("audio/opus") && m.tracks.get(1).mime.equals("video/x-vnd.on2.vp9"), m.tracks.size());
+    Mp4.Track sound = m.tracks.get(0), video = m.tracks.get(1);
+    int[] heard = {0, 1, 2, 3, 6, 5, 4, 7, 8, 9, 10};
+    boolean whole = sound.count == heard.length;
+    for (int i = 0; whole && i < heard.length; i++) whole = java.util.Arrays.equals(frames[heard[i]], m.sample(sound, i));
+    check("its opus frames, laced and not", whole, sound.count);
+    long[] times = java.util.Arrays.copyOf(sound.pts, sound.count), want = {0, 20_000, 20_000, 20_000, 240_000, 240_000, 240_000, 260_000, 260_000, 260_000, 280_000};
+    check("their times", java.util.Arrays.equals(times, want), java.util.Arrays.toString(times));
+    check("what the decoder is told", sound.rate == 48000 && sound.channels == 2 && java.util.Arrays.equals(sound.csd.get(0), head)
+        && ByteBuffer.wrap(sound.csd.get(1)).order(ByteOrder.nativeOrder()).getLong() == 6_500_000 && ByteBuffer.wrap(sound.csd.get(2)).order(ByteOrder.nativeOrder()).getLong() == 80_000_000, sound.csd.size());
+    check("its length", sound.durationUs == 1_234_000 && video.durationUs == 1_234_000, sound.durationUs);
+    check("its pictures", video.width == 320 && video.height == 240 && video.count == 2 && java.util.Arrays.equals(frames[11], m.sample(video, 0)) && java.util.Arrays.equals(frames[12], m.sample(video, 1)), video.count);
+    check("which are key frames", video.sync[0] && !video.sync[1], video.sync[0] + " " + video.sync[1]);
+    Mp4.Track cut = WebM.read(source(java.util.Arrays.copyOf(file, file.length - 400))).tracks.get(0);
+    check("cut short in a block", cut.count == 4, cut.count);
+    // What a small file may ask for: 256 empty frames in 8 bytes, for a few tracks at once; and tracks of 2 bytes each.
+    ByteArrayOutputStream many = new ByteArrayOutputStream(), blocks = new ByteArrayOutputStream();
+    many.writeBytes(element(0x1a45dfa3, element(0x4282, ascii("webm"))));
+    for (int t = 1; t <= 8; t++) {
+      many.writeBytes(element(0xae, element(0xd7, new byte[] {(byte) t})));
+      byte[] laced = element(0xa3, block(t, 0, 0x84, new byte[] {(byte) 255}));
+      for (int i = 0; i < Mp4.SAMPLES_MAX / 256 / 4; i++) blocks.writeBytes(laced);
+    }
+    many.writeBytes(blocks.toByteArray());
+    refused("a webm of more frames in all than any file has", many.toByteArray(), "frames");
+    many.reset();
+    many.writeBytes(element(0x1a45dfa3, element(0x4282, ascii("webm"))));
+    for (int i = 0; i < 1000; i++) many.writeBytes(element(0xae));
+    refused("a webm of a thousand tracks", many.toByteArray(), "tracks");
+    for (int i = 0; i < 4000; i++) {
+      byte[] broken = file.clone();
+      for (int k = 0; k < 4; k++) broken[random.nextInt(k < 2 ? 700 : broken.length)] = (byte) random.nextInt();
+      try {
+        Mp4 b = WebM.read(source(broken));
+        if (b != null) for (Mp4.Track t : b.tracks) for (int s = 0; s < t.count; s++) b.sample(t, s);
+      } catch (java.io.IOException refused) {
+        // an answer too
+      } catch (RuntimeException e) {
+        check("a broken webm file", false, e);
+        break;
+      }
+    }
+  }
+
+  private static void refused(String name, byte[] file, String why) {
+    try {
+      WebM.read(source(file));
+      check(name, false, "read");
+    } catch (java.io.IOException e) {
+      check(name, e.getMessage().contains(why), e.getMessage());
+    }
+  }
+
+  /** An EBML element, its length in as few bytes as it takes. */
+  private static byte[] element(int id, byte[]... contents) {
+    ByteArrayOutputStream b = new ByteArrayOutputStream();
+    int n = 0, width = 1;
+    for (byte[] c : contents) n += c.length;
+    for (int i = 3; i >= 0; i--) if (id >>> 8 * i != 0) b.write(id >>> 8 * i);
+    while (n >= (1 << 7 * width) - 1) width++;
+    for (int i = width - 1; i >= 0; i--) b.write((n | 1 << 7 * width) >>> 8 * i);
+    for (byte[] c : contents) b.writeBytes(c);
+    return b.toByteArray();
+  }
+
+  /** A block's contents: the track's number, its time in the cluster, flags, then the lacing and the frames. */
+  private static byte[] block(int track, int time, int flags, byte[]... rest) {
+    ByteArrayOutputStream b = new ByteArrayOutputStream();
+    b.write(0x80 | track);
+    b.write(time >> 8);
+    b.write(time);
+    b.write(flags);
+    for (byte[] r : rest) b.writeBytes(r);
+    return b.toByteArray();
   }
 
   /** One page of one packet, or of the beginning of one (whole segments of 255 bytes). */

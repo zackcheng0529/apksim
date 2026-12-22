@@ -21,7 +21,8 @@ typedef struct {
   size_t outLen, outCap;
   int ok;
   // MediaCodec's encoder only
-  CVPixelBufferRef yuv;  // the frame being encoded
+  int media;
+  CVPixelBufferRef frame;  // the one being encoded: 4:2:0 from an input buffer, or BGRA from an input Surface
   int fullRange, constant;
 } Encoder;
 
@@ -186,7 +187,7 @@ JNIEXPORT void JNICALL Java_dev_apksim_video_H264Encoder_nativeClose(JNIEnv *env
   Encoder *e = (Encoder *)h;
   if (!e) return;
   closeSession(e);
-  if (e->yuv) CVPixelBufferRelease(e->yuv);
+  if (e->frame) CVPixelBufferRelease(e->frame);
   free(e->out);
   free(e);
 }
@@ -208,6 +209,7 @@ JNIEXPORT jlong JNICALL Java_dev_apksim_video_H264Encoder_nativeOpenYuv(JNIEnv *
   if (!e) return 0;
   e->w = w;
   e->h = h;
+  e->media = 1;
   e->fullRange = fullRange;
   if (VTCompressionSessionCreate(NULL, w, h, kCMVideoCodecType_H264, NULL, NULL, NULL, onEncoded, e, &session) != noErr) {
     free(e);
@@ -242,6 +244,19 @@ JNIEXPORT jlong JNICALL Java_dev_apksim_video_H264Encoder_nativeOpenYuv(JNIEnv *
   return (jlong)e;
 }
 
+// MediaCodec's frame, made with the first in [format]: one for them all, as each is encoded before the call returns.
+static CVPixelBufferRef mediaFrame(Encoder *e, OSType format) {
+  if (e->frame) return e->frame;
+  const void *k[] = {kCVPixelBufferIOSurfacePropertiesKey};
+  CFDictionaryRef none = CFDictionaryCreate(NULL, NULL, NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+  const void *values[] = {none};
+  CFDictionaryRef attributes = CFDictionaryCreate(NULL, k, values, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+  CVPixelBufferCreate(NULL, e->w, e->h, format, attributes, &e->frame);
+  CFRelease(attributes);
+  CFRelease(none);
+  return e->frame;
+}
+
 /**
  * Encodes one 4:2:0 frame in a direct buffer: luma rows [stride] apart from [y], and chroma from [u] and [v], rows [chromaStride] and samples
  * [step] apart (1: planar, 2: semi-planar). The caller has checked that they are inside the buffer. Returns as nativeEncode.
@@ -252,19 +267,8 @@ JNIEXPORT jbyteArray JNICALL Java_dev_apksim_video_H264Encoder_nativeEncodeYuv(J
   Encoder *e = (Encoder *)h;
   const uint8_t *src = (*env)->GetDirectBufferAddress(env, frame);
   if (!e || !e->session || !src) return NULL;
-  if (!e->yuv) {
-    const void *k[] = {kCVPixelBufferIOSurfacePropertiesKey};
-    CFDictionaryRef none = CFDictionaryCreate(NULL, NULL, NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-    const void *values[] = {none};
-    CFDictionaryRef attributes = CFDictionaryCreate(NULL, k, values, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-    CVPixelBufferCreate(NULL, e->w, e->h,
-                        e->fullRange ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-                        attributes, &e->yuv);
-    CFRelease(attributes);
-    CFRelease(none);
-    if (!e->yuv) return NULL;
-  }
-  CVPixelBufferRef buf = e->yuv;  // one for them all: each frame is encoded before the call returns
+  CVPixelBufferRef buf = mediaFrame(e, e->fullRange ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
+  if (!buf) return NULL;
   if (CVPixelBufferLockBaseAddress(buf, 0) != kCVReturnSuccess) return NULL;
   uint8_t *luma = CVPixelBufferGetBaseAddressOfPlane(buf, 0), *chroma = CVPixelBufferGetBaseAddressOfPlane(buf, 1);
   size_t lumaStride = CVPixelBufferGetBytesPerRowOfPlane(buf, 0), chromaRow = CVPixelBufferGetBytesPerRowOfPlane(buf, 1);
@@ -290,16 +294,21 @@ JNIEXPORT jbyteArray JNICALL Java_dev_apksim_video_H264Encoder_nativeEncodeYuv(J
 
 /**
  * Encodes one frame (rows of stride bytes, the encoder's width and height of them; BGRA unless bgra is false) and
- * returns [keyframe flag] + Annex B, or null.
+ * returns [keyframe flag] + Annex B, or null. Of nativeOpenYuv's encoder too: VideoToolbox makes 4:2:0 of it by the colours that was given.
  */
 JNIEXPORT jbyteArray JNICALL Java_dev_apksim_video_H264Encoder_nativeEncode(JNIEnv *env, jclass c, jlong h, jbyteArray pixels,
                                                                             jint stride, jboolean bgra, jlong micros,
                                                                             jboolean key) {
   Encoder *e = (Encoder *)h;
   if (!e->session) return NULL;  // the ordinary session did not open after the low-latency one failed its first frame
-  CVPixelBufferPoolRef pool = VTCompressionSessionGetPixelBufferPool(e->session);
   CVPixelBufferRef buf = NULL;
-  if (!pool || CVPixelBufferPoolCreatePixelBuffer(NULL, pool, &buf) != kCVReturnSuccess) return NULL;
+  if (e->media) {
+    buf = CVPixelBufferRetain(mediaFrame(e, kCVPixelFormatType_32BGRA));
+    if (!buf) return NULL;
+  } else {
+    CVPixelBufferPoolRef pool = VTCompressionSessionGetPixelBufferPool(e->session);
+    if (!pool || CVPixelBufferPoolCreatePixelBuffer(NULL, pool, &buf) != kCVReturnSuccess) return NULL;
+  }
   CVPixelBufferLockBaseAddress(buf, 0);
   uint8_t *dst = CVPixelBufferGetBaseAddress(buf);
   size_t dstStride = CVPixelBufferGetBytesPerRow(buf);

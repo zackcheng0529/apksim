@@ -1,10 +1,12 @@
 package dev.apksim.video;
 
+import android.graphics.Bitmap;
 import android.graphics.Rect;
 import android.media.Image;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
+import android.view.Surface;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayDeque;
@@ -17,16 +19,18 @@ import org.robolectric.util.ReflectionHelpers;
 import org.robolectric.util.ReflectionHelpers.ClassParameter;
 
 /**
- * An encoder behind MediaCodec, fed from its input buffers: AAC-LC ({@link SimAudio}) and H.264 ({@link H264Encoder}).
+ * An encoder behind MediaCodec, fed from its input buffers: AAC-LC ({@link SimAudio}) and H.264 ({@link H264Encoder}), which can
+ * have its pictures from an input Surface instead ({@link InputSurface}).
  * Robolectric's bookkeeping gives each input buffer one output, in the buffer of the same number, which no sound encoder
  * can keep to (an input holds any number of samples, a packet 1024). So an encoder has buffers of its own here, and
  * {@link ShadowSimMediaCodec} sends it every call. An input is encoded inside the call that queues it.
  *
  * <p>What comes out is in the order a device's codec gives: the output format with its {@code csd-*}, the same again as a
  * {@code BUFFER_FLAG_CODEC_CONFIG} buffer, the packets, and an empty end-of-stream buffer. Input buffers are offered while
- * fewer than {@link #WAITING} packets wait for the app, so one that feeds without draining is held up, not the heap filled.
+ * fewer than {@link #WAITING} packets wait for the app, so one that feeds without draining is held up, not the heap filled. One
+ * that draws into the Surface waits before its next picture for the same reason; a decoder's releaseOutputBuffer into it does not.
  */
-abstract class SimEncoder {
+abstract class SimEncoder implements InputSurface.Taker {
   private static final int INPUTS = 4, OUTPUTS = 8;
   private static final int WAITING = 16;
 
@@ -49,6 +53,10 @@ abstract class SimEncoder {
   private final boolean[] inputOut = new boolean[INPUTS], outputOut = new boolean[OUTPUTS];  // with the app
   private final ArrayDeque<Packet> packets = new ArrayDeque<>();
   private MediaCodec.CodecException failure;
+  /** Where the pictures come from, in place of input buffers; [ownSurface]: made here, and closed with the configuration. */
+  private InputSurface surface;
+  private boolean ownSurface;
+  private long lastPictureUs;
 
   SimEncoder(String name, Events events) {
     this.name = name;
@@ -60,6 +68,15 @@ abstract class SimEncoder {
 
   /** Encodes what an input buffer holds, giving {@link #emit} what comes out. */
   abstract void encode(ByteBuffer in, int offset, int size, long timeUs);
+
+  /** Whether it was opened for pictures from a Surface, which {@link #encode(Bitmap, long)} gets. */
+  boolean takesSurface() {
+    return false;
+  }
+
+  void encode(Bitmap picture, long timeUs) {
+    throw new IllegalStateException(name + " takes no pictures");
+  }
 
   /** No more input: gives {@link #emit} what the encoder still holds. */
   abstract void finish();
@@ -98,6 +115,7 @@ abstract class SimEncoder {
     if (inputFormat == null) throw new IllegalStateException(name + " is not configured");
     running = true;
     offer();
+    notifyAll();  // a producer that waits, when the packets went to the app's callback
   }
 
   /** Back to where configure can be called again; the buffers go, as an app may still hold views of them. */
@@ -111,6 +129,11 @@ abstract class SimEncoder {
     Arrays.fill(inputs, null);
     Arrays.fill(outputs, null);
     inputFormat = outputFormat = null;
+    if (surface != null) {
+      if (ownSurface) surface.close();
+      else surface.leave(this);
+    }
+    surface = null;
     close();
     notifyAll();
   }
@@ -122,6 +145,7 @@ abstract class SimEncoder {
     Arrays.fill(inputOut, false);
     Arrays.fill(outputOut, false);
     ended = false;
+    lastPictureUs = Long.MIN_VALUE;
     restart();
     if (async) running = false;  // until start()
     notifyAll();
@@ -133,7 +157,7 @@ abstract class SimEncoder {
   }
 
   private int freeInput() {
-    if (ended || packets.size() >= WAITING) return -1;
+    if (ended || packets.size() >= WAITING || takesSurface()) return -1;
     for (int i = 0; i < INPUTS; i++) if (!inputOut[i]) return i;
     return -1;
   }
@@ -146,6 +170,10 @@ abstract class SimEncoder {
   /** Asynchronous mode: every buffer that can go to the app goes. */
   private void offer() {
     if (!async || !running || failure != null) return;
+    if (formatPending) {
+      formatPending = false;
+      events.post(FORMAT_CHANGED, 0, copyFormat(outputFormat));
+    }
     for (int i; !packets.isEmpty() && (i = freeOutput()) >= 0; ) {
       MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
       fill(i, info);
@@ -196,6 +224,7 @@ abstract class SimEncoder {
   }
 
   synchronized int dequeueInput(long timeoutUs) {
+    if (takesSurface()) throw new IllegalStateException(name + " has an input Surface, not input buffers");
     int i = await(timeoutUs, this::freeInput);
     if (i < 0) return MediaCodec.INFO_TRY_AGAIN_LATER;
     inputOut[i] = true;
@@ -209,23 +238,100 @@ abstract class SimEncoder {
     if (offset < 0 || size < 0 || offset > inputs[index].capacity() - size) {
       throw new IllegalArgumentException(size + " bytes at " + offset + " in a buffer of " + inputs[index].capacity());
     }
-    try {
+    boolean done = took(() -> {
       if (size > 0 && (flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) encode(inputs[index], offset, size, timeUs);
-      if ((flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
-        finish();
-        ended = true;
-        packets.add(new Packet(new byte[0], timeUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM));
-      }
+      if ((flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) end(timeUs);
+    });
+    if (!done) {
+      if (!async) throw failure;
+      return;
+    }
+    inputOut[index] = false;
+    offer();
+    notifyAll();
+  }
+
+  private void end(long timeUs) {
+    finish();
+    ended = true;
+    packets.add(new Packet(new byte[0], timeUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM));
+  }
+
+  /** Runs [input]. False when the encoder failed: the codec is in error, and an app in asynchronous mode told so. */
+  private boolean took(Runnable input) {
+    try {
+      input.run();
+      return true;
     } catch (EncodeFailed e) {
       System.err.println("[apksim] MediaCodec " + name + ": " + e.getMessage());
       failure = ReflectionHelpers.callConstructor(MediaCodec.CodecException.class, ClassParameter.from(int.class, 0x80000000),
           ClassParameter.from(int.class, 0), ClassParameter.from(String.class, name + ": " + e.getMessage()));
       notifyAll();
-      if (!async) throw failure;
-      events.post(ERROR, 0, failure);
-      return;
+      if (async) events.post(ERROR, 0, failure);
+      return false;
     }
-    inputOut[index] = false;
+  }
+
+  // ---------------------------------------------------------------- the input Surface
+
+  /** createInputSurface (null) and setInputSurface: between configure and start, for a format of COLOR_FormatSurface. */
+  synchronized Surface surface(InputSurface persistent) {
+    if (inputFormat == null || running) throw new IllegalStateException("an input Surface is for " + name + " between configure and start");
+    if (!takesSurface()) throw new IllegalStateException(name + " was not configured for an input Surface (COLOR_FormatSurface)");
+    if (surface != null) throw new IllegalStateException(name + " has an input Surface");
+    int width = ((Number) inputFormat.get(MediaFormat.KEY_WIDTH)).intValue(), height = ((Number) inputFormat.get(MediaFormat.KEY_HEIGHT)).intValue();
+    lastPictureUs = Long.MIN_VALUE;
+    ownSurface = persistent == null;
+    if (ownSurface) surface = new InputSurface(this, width, height);
+    else (surface = persistent).take(this, width, height);
+    return surface.surface;
+  }
+
+  /**
+   * A picture, on the thread that drew it. One drawn before start is encoded too: it comes out after. As Android's
+   * GraphicBufferSource has it, one whose time is not after the last one's is dropped, and so is one after the end.
+   */
+  @Override
+  public synchronized void picture(Bitmap picture, long timeNs) {
+    if (surface == null || ended || failure != null) return;
+    long us = timeNs == InputSurface.NOW ? Math.max(System.nanoTime() / 1000, lastPictureUs + 1) : timeNs / 1000;
+    if (us <= lastPictureUs) return;
+    lastPictureUs = us;
+    if (!took(() -> encode(picture, us))) return;
+    offer();
+    notifyAll();
+  }
+
+  @Override
+  public synchronized boolean room() {
+    return packets.size() < WAITING;
+  }
+
+  @Override
+  public synchronized void awaitRoom() {
+    int at = generation;
+    boolean told = false;
+    while (packets.size() >= WAITING && !ended && failure == null && generation == at) {
+      try {
+        wait(told ? 0 : 5000);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        return;
+      }
+      if (!told && packets.size() >= WAITING && generation == at) {
+        System.err.println("[apksim] MediaCodec " + name + ": " + Thread.currentThread().getName() + " waits to draw the next picture: nobody takes the "
+            + packets.size() + " packets there are");
+        told = true;
+      }
+    }
+  }
+
+  /** signalEndOfInputStream. The end has time 0, as an empty buffer submitted without one has (OmxGraphicBufferSource.submitEos). */
+  synchronized void endOfSurface() {
+    started();
+    if (surface == null) throw new IllegalStateException(name + " has no input Surface");
+    if (ended) throw new IllegalStateException(name + " has had the end of its input");
+    if (!took(() -> end(0))) return;
     offer();
     notifyAll();
   }
@@ -312,8 +418,7 @@ abstract class SimEncoder {
       outputFormat.put("csd-" + i, ByteBuffer.wrap(csd[i]));
       length += csd[i].length;
     }
-    if (async) events.post(FORMAT_CHANGED, 0, copyFormat(outputFormat));
-    else formatPending = true;
+    formatPending = true;
     ByteBuffer all = ByteBuffer.allocate(length);
     for (byte[] c : csd) all.put(c);
     packets.add(new Packet(all.array(), 0, MediaCodec.BUFFER_FLAG_CODEC_CONFIG));
@@ -463,6 +568,7 @@ abstract class SimEncoder {
     /** Where a frame's samples are in an input buffer. */
     private int width, height, stride, slice, u, v, chromaStride, step, frameSize;
     private int bitrate, fps, profile, primaries, transfer, matrix;
+    private boolean fromSurface;
     private boolean constant, fullRange, prependHeaders;
     /** Frames from one key frame to the next; -1: only the first. */
     private long keyEvery;
@@ -489,8 +595,11 @@ abstract class SimEncoder {
         throw new IllegalArgumentException(name + " takes even sizes from " + MIN_SIDE + " to " + MAX_SIDE + ", not " + width + "x" + height);
       }
       int colour = integer(format, MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible);
-      if (colour == MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface) {
-        System.err.println("[apksim] MediaCodec " + name + ": no input surface here (COLOR_FormatSurface is not listed), only YUV input buffers");
+      fromSurface = colour == MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface;
+      if (fromSurface && !surfaces()) {
+        System.err.println("[apksim] MediaCodec " + name + ": no input Surface without OpenGL (COLOR_FormatSurface is not listed), only YUV input"
+            + " buffers: --gles on");
+        throw new IllegalArgumentException(name + " takes no input Surface here");
       }
       stride = Math.max(width, integer(format, MediaFormat.KEY_STRIDE, 0));
       slice = Math.max(height, integer(format, MediaFormat.KEY_SLICE_HEIGHT, 0));
@@ -498,7 +607,9 @@ abstract class SimEncoder {
         throw new IllegalArgumentException("a stride of " + stride + " and a slice height of " + slice);
       }
       u = stride * slice;
-      if (colour == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar) {
+      if (fromSurface) {
+        stride = slice = 0;
+      } else if (colour == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar) {
         chromaStride = stride / 2;
         v = u + chromaStride * (slice / 2);
         step = 1;
@@ -521,13 +632,20 @@ abstract class SimEncoder {
       sinceKey = 0;
       lastUs = Long.MIN_VALUE;
       input.put(MediaFormat.KEY_COLOR_FORMAT, colour);
-      input.put(MediaFormat.KEY_STRIDE, stride);
-      input.put(MediaFormat.KEY_SLICE_HEIGHT, slice);
+      if (!fromSurface) {
+        input.put(MediaFormat.KEY_STRIDE, stride);
+        input.put(MediaFormat.KEY_SLICE_HEIGHT, slice);
+      }
       output.put(MediaFormat.KEY_WIDTH, width);
       output.put(MediaFormat.KEY_HEIGHT, height);
       for (String key : new String[] {MediaFormat.KEY_BIT_RATE, MediaFormat.KEY_FRAME_RATE, MediaFormat.KEY_I_FRAME_INTERVAL,
           MediaFormat.KEY_COLOR_STANDARD, MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.KEY_COLOR_RANGE}) {
         if (input.get(key) != null) output.put(key, input.get(key));
+      }
+      if (fromSurface) {
+        output.put(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709);
+        output.put(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO);
+        output.put(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED);
       }
       output.put(MediaFormat.KEY_PROFILE, android(profile));
       return frameSize;
@@ -562,8 +680,29 @@ abstract class SimEncoder {
       return simplest;
     }
 
-    /** What the stream says its colours are: what the app says of its frames, in ISO/IEC 23091-2's numbers, else nothing. */
+    /**
+     * Whether an app's pictures reach an input Surface: OpenGL is how most draw into one, and without it they would come to
+     * nothing. In a running instance that is with --gles on.
+     */
+    static boolean surfaces() {
+      return dev.apksim.gl.Gl.on();
+    }
+
+    @Override
+    boolean takesSurface() {
+      return fromSurface;
+    }
+
+    /**
+     * What the stream says its colours are: what the app says of its frames, in ISO/IEC 23091-2's numbers, else nothing. The
+     * pictures of a Surface are made BT.709 in the limited range, whatever it says, and the output format has that.
+     */
     private void colours(MediaFormat format) {
+      if (fromSurface) {
+        primaries = transfer = matrix = 1;
+        fullRange = false;
+        return;
+      }
       fullRange = integer(format, MediaFormat.KEY_COLOR_RANGE, 0) == MediaFormat.COLOR_RANGE_FULL;
       int standard = integer(format, MediaFormat.KEY_COLOR_STANDARD, 0);
       primaries = standard == MediaFormat.COLOR_STANDARD_BT709 ? 1 : standard == MediaFormat.COLOR_STANDARD_BT601_PAL ? 5
@@ -591,13 +730,26 @@ abstract class SimEncoder {
     }
 
     @Override
+    void encode(Bitmap picture, long timeUs) {
+      encode(timeUs, (us, key) -> encoder.encode(picture, us, key));
+    }
+
+    private interface Frame {
+      byte[] encode(long us, boolean key);
+    }
+
+    @Override
     void encode(ByteBuffer in, int offset, int size, long timeUs) {
-      if (suspended) return;
       if (offset > in.capacity() - frameSize) throw new IllegalArgumentException("a frame of " + frameSize + " bytes at " + offset + " in a buffer of " + in.capacity());
+      encode(timeUs, (us, key) -> encoder.encodeYuv(in, offset, stride, offset + u, offset + v, chromaStride, step, us, key));
+    }
+
+    private void encode(long timeUs, Frame frame) {
+      if (suspended) return;
       boolean key = lastUs == Long.MIN_VALUE || keyWanted || keyEvery > 0 && sinceKey >= keyEvery;
       // The encoder's clock may not stand still, whatever the app's timestamps do; they come out as they went in.
       lastUs = lastUs == Long.MIN_VALUE ? timeUs : Math.max(lastUs + 1, timeUs);
-      byte[] unit = encoder.encodeYuv(in, offset, stride, offset + u, offset + v, chromaStride, step, lastUs, key);
+      byte[] unit = frame.encode(lastUs, key);
       if (unit == null || unit.length < 2) throw failed("a picture was not encoded");
       boolean isKey = unit[0] == 1;
       sinceKey = isKey ? 1 : sinceKey + 1;
@@ -608,23 +760,23 @@ abstract class SimEncoder {
       keyWanted = false;
       // The parameter sets in front of a key frame are the output format's csd-0 and csd-1 on a device, not part of the frame.
       List<byte[]> units = Mp4Writer.units(unit);
-      byte[] sps = {}, pps = {}, frame = {};
+      byte[] sps = {}, pps = {}, slices = {};
       for (byte[] nal : units) {
         int type = nal.length == 0 ? 0 : nal[0] & 31;
         if (type == 7) sps = join(sps, nal);
         else if (type == 8) pps = join(pps, nal);
-        else frame = join(frame, nal);
+        else slices = join(slices, nal);
       }
       byte[] headers = Arrays.copyOf(sps, sps.length + pps.length);
       System.arraycopy(pps, 0, headers, sps.length, pps.length);
       if (told == null) told = headers;
       describe(sps, pps);
       if (prependHeaders || !Arrays.equals(told, headers)) {  // others than the format's: an encoder made again for a bit rate
-        byte[] both = Arrays.copyOf(headers, headers.length + frame.length);
-        System.arraycopy(frame, 0, both, headers.length, frame.length);
-        frame = both;
+        byte[] both = Arrays.copyOf(headers, headers.length + slices.length);
+        System.arraycopy(slices, 0, both, headers.length, slices.length);
+        slices = both;
       }
-      emit(frame, timeUs, true);
+      emit(slices, timeUs, true);
     }
 
     private static byte[] join(byte[] before, byte[] nal) {

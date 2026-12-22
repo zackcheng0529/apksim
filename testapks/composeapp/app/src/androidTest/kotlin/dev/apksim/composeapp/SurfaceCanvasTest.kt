@@ -129,6 +129,17 @@ class SurfaceCanvasTest {
     assertEquals(Color.BLUE, output.getPixel(24, 16))
   }
 
+  @Test fun aHardwareCanvasReachesTheTextureView() = withSurface { surface, view ->
+    val canvas = surface.lockHardwareCanvas()
+    assertEquals(48, canvas.width)
+    assertEquals(32, canvas.height)
+    canvas.drawColor(Color.GREEN)
+    surface.unlockCanvasAndPost(canvas)
+    val output = Bitmap.createBitmap(48, 32, Bitmap.Config.ARGB_8888)
+    view.draw(Canvas(output))
+    assertEquals(Color.GREEN, output.getPixel(24, 16))
+  }
+
   @Test fun reusedBuffersDoNotChangeTheDisplayedFrameUntilPost() = withSurface { surface, view ->
     val output = Bitmap.createBitmap(48, 32, Bitmap.Config.ARGB_8888)
     var previous = Color.TRANSPARENT

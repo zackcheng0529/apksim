@@ -1,5 +1,7 @@
 package dev.apksim.video;
 
+import android.graphics.Bitmap;
+
 /**
  * H.264 encoding of the screen for `apksim serve`'s video stream ({@code FrameStream}): VideoToolbox on the Mac
  * (native/h264enc.m), OpenH264 on Linux (native/linux/h264enc_linux.c, which opens libopenh264 at run time). Each call
@@ -95,6 +97,23 @@ public final class H264Encoder implements VideoEncoder {
     return nativeEncode(handle, pixels, stride, VideoToolbox.BITMAP_BGRA, micros, key);
   }
 
+  private byte[] pixels;
+
+  /** Encodes a picture (ARGB_8888), brought to the encoder's size if it has another. Returns as the other does. */
+  byte[] encode(Bitmap picture, long micros, boolean key) {
+    if (picture.getWidth() != width || picture.getHeight() != height) {
+      Bitmap scaled = Bitmap.createScaledBitmap(picture, width, height, true);
+      try {
+        return encode(scaled, micros, key);
+      } finally {
+        scaled.recycle();
+      }
+    }
+    if (pixels == null || pixels.length != picture.getByteCount()) pixels = new byte[picture.getByteCount()];
+    picture.copyPixelsToBuffer(java.nio.ByteBuffer.wrap(pixels));
+    return encode(pixels, picture.getRowBytes(), micros, key);
+  }
+
   /** {@link #yuvProfiles}' bits. */
   static final int CONSTRAINED_BASELINE = 1, BASELINE = 2, MAIN = 4, HIGH = 8;
 
@@ -105,7 +124,8 @@ public final class H264Encoder implements VideoEncoder {
 
   /**
    * An encoder for 4:2:0 frames of an even size, or null. The colours are what the stream says of itself, as
-   * ISO/IEC 23091-2 numbers (0: nothing); the samples are encoded as they are.
+   * ISO/IEC 23091-2 numbers (0: nothing); the samples are encoded as they are. It takes pictures too ({@link #encode(Bitmap, long, boolean)}),
+   * as BT.709 in the limited range, which its colours then have to be (1, 1, 1).
    */
   static H264Encoder openYuv(int w, int h, int bps, int fps, int profile, boolean constant, boolean fullRange, int primaries,
       int transfer, int matrix) {

@@ -59,7 +59,23 @@ public class ShadowSimSurface extends ShadowNativeSurface {
   // Native renderers such as Rive fall back to drawing through Surface.lockCanvas when EGL
   // is unavailable. Keep the posted image unchanged while the producer draws the next frame.
   @Implementation
-  protected synchronized Canvas lockCanvas(Rect dirty) throws Surface.OutOfResourcesException {
+  protected Canvas lockCanvas(Rect dirty) throws Surface.OutOfResourcesException {
+    InputSurface input = InputSurface.of(real);
+    if (input != null) input.awaitRoom();  // without this object's lock, which release() takes
+    return lock(dirty);
+  }
+
+  /**
+   * On a view's or an encoder's Surface: a software canvas, as there is no buffer for HWUI to draw into. The picture is the same;
+   * the canvas says it is not hardware accelerated.
+   */
+  @Implementation
+  protected Canvas lockHardwareCanvas() {
+    if (VideoSurfaces.textureOf(real) != null) return lockCanvas(null);
+    return reflector(SurfaceReflector.class, real).lockHardwareCanvas();
+  }
+
+  private synchronized Canvas lock(Rect dirty) throws Surface.OutOfResourcesException {
     if (lockedCanvas != null) throw new IllegalArgumentException("Surface was already locked");
     SurfaceTexture texture = VideoSurfaces.textureOf(real);
     boolean valid = texture != null && real.isValid();
@@ -151,6 +167,18 @@ public class ShadowSimSurface extends ShadowNativeSurface {
   @Filter(order = Filter.Order.AFTER)
   protected synchronized void release() {
     super.release();
+    dropFrames();
+  }
+
+  /**
+   * Frees the Canvas pictures of [surface], which its consumer has closed and the app may never release (MediaRecorder's).
+   * Not with a lock held that a consumer's {@link VideoSurfaces#publish} takes: posting a Canvas holds this Surface's.
+   */
+  static void dropFrames(Surface surface) {
+    if (org.robolectric.shadow.api.Shadow.extract(surface) instanceof ShadowSimSurface s) s.dropFrames();
+  }
+
+  private synchronized void dropFrames() {
     if (frames == null) return;
     for (Bitmap frame : frames) {
       if (frame != null && frame != lockedFrame) VideoSurfaces.retire(frame);
@@ -317,6 +345,9 @@ public class ShadowSimSurface extends ShadowNativeSurface {
 
     @Direct
     void unlockCanvasAndPost(Canvas canvas);
+
+    @Direct
+    Canvas lockHardwareCanvas();
 
     @Static
     @Direct

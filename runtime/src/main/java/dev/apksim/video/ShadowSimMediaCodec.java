@@ -10,9 +10,9 @@ import android.view.Surface;
 import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import org.robolectric.annotation.ClassName;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import org.robolectric.shadows.MediaCodecInfoBuilder;
@@ -215,7 +215,7 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
         .setProfileLevels(new MediaCodecInfo.CodecProfileLevel[] {level(MediaCodecInfo.CodecProfileLevel.AACObjectLC, 0)}));
   }
 
-  /** What {@link SimEncoder.Avc} takes: input buffers only, so not COLOR_FormatSurface, which an app looks for before createInputSurface. */
+  /** What {@link SimEncoder.Avc} takes: COLOR_FormatSurface, which an app looks for before createInputSurface, only where that works. */
   private static void avcEncoder() {
     String mime = MediaFormat.MIMETYPE_VIDEO_AVC;
     MediaFormat format = MediaFormat.createVideoFormat(mime, SimEncoder.Avc.MIN_SIDE, SimEncoder.Avc.MIN_SIDE);
@@ -229,8 +229,9 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
     encoder(AVC_ENCODER, mime, AVC_OUT, MediaCodecInfoBuilder.CodecCapabilitiesBuilder.newBuilder()
         .setMediaFormat(format)
         .setProfileLevels(levels)
-        .setColorFormats(new int[] {MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible,
-            MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar}));
+        .setColorFormats(java.util.stream.IntStream.of(MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface,
+            MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar,
+            MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar).skip(SimEncoder.Avc.surfaces() ? 0 : 1).toArray()));
   }
 
   /**
@@ -426,7 +427,7 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
       encoder.releaseOutput(index);
       return;
     }
-    if (decoder != null) decoder.finish(outputBuffer(index), render, 0);
+    if (decoder != null) decoder.finish(outputBuffer(index), render, InputSurface.NOW);
     super.releaseOutputBuffer(index, render);
   }
 
@@ -654,18 +655,36 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
     if (encoder != null) encoder.setParameters(keys, values);
   }
 
-  /**
-   * Not here: what an app draws into an encoder's Surface with OpenGL goes to an unseen buffer, so there would be no
-   * pictures to encode. MediaCodecList says so (no COLOR_FormatSurface), and configure refuses it before this is reached.
-   */
+  /** {@link InputSurface}, where MediaCodecList says there is one (COLOR_FormatSurface); configure refuses it elsewhere. */
   @Implementation
   protected Surface createInputSurface() {
-    throw new IllegalStateException(canonicalName + " takes input buffers, not a Surface");
+    if (encoder == null) throw new IllegalStateException(canonicalName + " has no input Surface");
+    return encoder.surface(null);
+  }
+
+  @Implementation
+  protected static @ClassName("android.media.MediaCodec$PersistentSurface") Object native_createPersistentInputSurface() {
+    return new InputSurface().surface;
+  }
+
+  @Implementation
+  protected static void native_releasePersistentInputSurface(Surface surface) {
+    InputSurface s = InputSurface.of(surface);
+    if (s != null) s.close();
+  }
+
+  @Implementation
+  protected void native_setInputSurface(Surface surface) {
+    InputSurface s = InputSurface.of(surface);
+    if (s == null) throw new IllegalArgumentException("the Surface is released");
+    if (encoder == null) throw new IllegalStateException(canonicalName + " has no input Surface");
+    encoder.surface(s);
   }
 
   @Implementation
   protected void signalEndOfInputStream() {
-    throw new IllegalStateException(canonicalName + " has no input Surface");
+    if (encoder == null) throw new IllegalStateException(canonicalName + " has no input Surface");
+    encoder.endOfSurface();
   }
 
   private ByteBuffer outputBuffer(int index) {
@@ -691,7 +710,8 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
     private int seenH;
     private int steady;
     private int next;
-    private final Set<Long> pictures = new HashSet<>();
+    /** The pictures the app has in output buffers, and their times. */
+    private final java.util.Map<Long, Long> pictures = new java.util.HashMap<>();
 
     private boolean drewOne;
     /** --video blank when configured (Features): no session; each input gives an empty output with its timestamp. */
@@ -792,7 +812,7 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
       lastOut = Math.max(lastOut, first[0]);
       if (first[1] != 0) {
         synchronized (pictures) {
-          pictures.add(first[1]);
+          pictures.put(first[1], first[0]);
         }
       }
       return new long[] {first[0]};
@@ -858,7 +878,7 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
       List<long[]> all = new ArrayList<>();
       while (!held.isEmpty()) all.add(held.poll());
       synchronized (pictures) {
-        for (long[] p : all) if (p[1] != 0) pictures.add(p[1]);
+        for (long[] p : all) if (p[1] != 0) pictures.put(p[1], p[0]);
       }
       return all;
     }
@@ -918,13 +938,15 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
       return n;
     }
 
-    /** An output buffer goes back to the codec: draw its picture if asked, then let it go either way. */
+    /** An output buffer goes back to the codec: draw its picture if asked, then let it go either way. Given no time ({@link InputSurface#NOW}) it has its own. */
     void finish(ByteBuffer buffer, boolean render, long timestampNs) {
       if (buffer == null || buffer.limit() < 8) return;
       long picture = buffer.getLong(0);
       if (picture == 0) return;
       synchronized (pictures) {
-        if (!pictures.remove(picture)) return;
+        Long pts = pictures.remove(picture);
+        if (pts == null) return;
+        if (timestampNs == InputSurface.NOW) timestampNs = pts * 1000;
       }
       STATS.incrementAndGet(render ? 3 : 4);
       try {
@@ -939,7 +961,7 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
     private void draw(long picture, long timestampNs) {
       Surface s = surface;
       SurfaceTexture target = VideoSurfaces.textureOf(s);
-      if (target == null && !(s instanceof ShadowSimMediaSync.Input) && !(s instanceof ShadowSimMediaRecorder.Input)) {
+      if (target == null && !(s instanceof ShadowSimMediaSync.Input)) {
         STATS.incrementAndGet(5);
         if (!drewOne) System.err.println("[apksim] MediaCodec output surface " + s + " has no TextureView");
         drewOne = true;
@@ -993,8 +1015,7 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
         b.copyPixelsFromBuffer(rgba);
       }
       if (s instanceof ShadowSimMediaSync.Input sync) sync.owner.enqueue(b, timestampNs);
-      else if (s instanceof ShadowSimMediaRecorder.Input recording) recording.post(b);
-      else VideoSurfaces.publish(target, b);
+      else VideoSurfaces.publish(target, b, timestampNs);
       if (!drewOne) {
         drewOne = true;
         System.err.println("[apksim] MediaCodec " + name + " drew its first picture, " + w + "x" + h);
@@ -1013,7 +1034,7 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
         inside = 0;
       }
       synchronized (pictures) {
-        for (long p : pictures) VideoToolbox.nativeReleasePicture(p);
+        for (long p : pictures.keySet()) VideoToolbox.nativeReleasePicture(p);
         pictures.clear();
       }
     }

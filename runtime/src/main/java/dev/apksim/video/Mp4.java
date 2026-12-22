@@ -114,10 +114,10 @@ final class Mp4 {
     this.length = in.length();
   }
 
-  /** A track another container's reader found ({@link OggOpus}), its samples' offsets being into [s]. */
-  static Mp4 of(MediaProbe.Source s, Track track) throws IOException {
+  /** Tracks another container's reader found ({@link OggOpus}, {@link WebM}), their samples' offsets being into [s]. */
+  static Mp4 of(MediaProbe.Source s, Track... tracks) throws IOException {
     Mp4 m = new Mp4(s);
-    m.tracks.add(track);
+    m.tracks.addAll(List.of(tracks));
     return m;
   }
 

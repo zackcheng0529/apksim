@@ -1860,7 +1860,7 @@ android.media.MediaCodec	getOutputFormatNative	(I)Ljava/util/Map;	shadowed-by de
 android.media.MediaCodec	getOwnCodecInfo	()Landroid/media/MediaCodecInfo;	shadowed-by dev.apksim.video.ShadowSimMediaCodec	internal
 android.media.MediaCodec	native_closeMediaImage	(J)V	unshadowed	internal
 android.media.MediaCodec	native_configure	([Ljava/lang/String;[Ljava/lang/Object;Landroid/view/Surface;Landroid/media/MediaCrypto;Landroid/os/IHwBinder;I)V	unshadowed	internal
-android.media.MediaCodec	native_createPersistentInputSurface	()Landroid/media/MediaCodec$PersistentSurface;	unshadowed	internal
+android.media.MediaCodec	native_createPersistentInputSurface	()Landroid/media/MediaCodec$PersistentSurface;	shadowed-by dev.apksim.video.ShadowSimMediaCodec	internal
 android.media.MediaCodec	native_dequeueInputBuffer	(J)I	shadowed-by dev.apksim.video.ShadowSimMediaCodec	internal
 android.media.MediaCodec	native_dequeueOutputBuffer	(Landroid/media/MediaCodec$BufferInfo;J)I	shadowed-by dev.apksim.video.ShadowSimMediaCodec	internal
 android.media.MediaCodec	native_detachOutputSurface	()V	unshadowed	internal
@@ -1883,11 +1883,11 @@ android.media.MediaCodec	native_queueLinearBlock	(ILandroid/media/MediaCodec$Lin
 android.media.MediaCodec	native_queueSecureInputBuffer	(IILandroid/media/MediaCodec$CryptoInfo;JI)V	unshadowed	internal
 android.media.MediaCodec	native_queueSecureInputBuffers	(I[Ljava/lang/Object;[Ljava/lang/Object;)V	unshadowed	internal
 android.media.MediaCodec	native_release	()V	shadowed-by dev.apksim.video.ShadowSimMediaCodec	internal
-android.media.MediaCodec	native_releasePersistentInputSurface	(Landroid/view/Surface;)V	unshadowed	internal
+android.media.MediaCodec	native_releasePersistentInputSurface	(Landroid/view/Surface;)V	shadowed-by dev.apksim.video.ShadowSimMediaCodec	internal
 android.media.MediaCodec	native_reset	()V	shadowed-by dev.apksim.video.ShadowSimMediaCodec	internal
 android.media.MediaCodec	native_setAudioPresentation	(II)V	unshadowed	internal
 android.media.MediaCodec	native_setCallback	(Landroid/media/MediaCodec$Callback;)V	shadowed-by dev.apksim.video.ShadowSimMediaCodec	internal
-android.media.MediaCodec	native_setInputSurface	(Landroid/view/Surface;)V	unshadowed	internal
+android.media.MediaCodec	native_setInputSurface	(Landroid/view/Surface;)V	shadowed-by dev.apksim.video.ShadowSimMediaCodec	internal
 android.media.MediaCodec	native_setSurface	(Landroid/view/Surface;)V	shadowed-by dev.apksim.video.ShadowSimMediaCodec	internal
 android.media.MediaCodec	native_setup	(Ljava/lang/String;ZZII)V	unshadowed	internal
 android.media.MediaCodec	native_start	()V	shadowed-by dev.apksim.video.ShadowSimMediaCodec	internal
@@ -2113,7 +2113,7 @@ android.media.MediaRecorder	native_init	()V	unshadowed	internal
 android.media.MediaRecorder	native_release	()V	unshadowed	internal
 android.media.MediaRecorder	native_reset	()V	unshadowed	internal
 android.media.MediaRecorder	native_setInputDevice	(I)Z	unshadowed	internal
-android.media.MediaRecorder	native_setInputSurface	(Landroid/view/Surface;)V	unshadowed	internal
+android.media.MediaRecorder	native_setInputSurface	(Landroid/view/Surface;)V	shadowed-by dev.apksim.ShadowKnownGaps$ShadowAnnouncedMediaRecorder	internal
 android.media.MediaRecorder	native_setPreferredMicrophoneDirection	(I)I	unshadowed	internal
 android.media.MediaRecorder	native_setPreferredMicrophoneFieldDimension	(F)I	unshadowed	internal
 android.media.MediaRecorder	native_setup	(Ljava/lang/Object;Ljava/lang/String;Landroid/os/Parcel;)V	unshadowed	internal
@@ -2625,7 +2625,7 @@ android.opengl.EGL15	eglWaitSync	(Landroid/opengl/EGLDisplay;Landroid/opengl/EGL
 android.opengl.EGLExt	_nativeClassInit	()V	unshadowed	internal
 android.opengl.EGLExt	eglDupNativeFenceFDANDROIDImpl	(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLSync;)I	unshadowed	internal
 android.opengl.EGLExt	eglGetNativeClientBufferANDROID	(Landroid/hardware/HardwareBuffer;)J	unshadowed	public
-android.opengl.EGLExt	eglPresentationTimeANDROID	(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLSurface;J)Z	unshadowed	public
+android.opengl.EGLExt	eglPresentationTimeANDROID	(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLSurface;J)Z	shadowed-by dev.apksim.gl.ShadowSimEGL14$Extensions	public
 android.opengl.ETC1	decodeBlock	(Ljava/nio/Buffer;Ljava/nio/Buffer;)V	unshadowed	public
 android.opengl.ETC1	decodeImage	(Ljava/nio/Buffer;Ljava/nio/Buffer;IIII)V	unshadowed	public
 android.opengl.ETC1	encodeBlock	(Ljava/nio/Buffer;ILjava/nio/Buffer;)V	unshadowed	public

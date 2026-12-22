@@ -69,7 +69,7 @@ after a flush (80 ms without one). AudioToolbox itself drops a new converter's f
 puts back as silence so the lead-in is counted once. A `BUFFER_FLAG_CODEC_CONFIG` input of an audio decoder is taken as
 configuration and gives no output buffer; when the rate or channels it gives are others (HE-AAC), the app is told.
 Encoders (issue 958, `SimEncoder`): `apksim.aac.encoder` (AAC-LC, 8-48 kHz, one or two channels, 16-bit or float PCM;
-AudioToolbox, libavcodec's `aac` on Linux) and `apksim.avc.encoder` (H.264 from input buffers; `H264Encoder.openYuv`: an
+AudioToolbox, libavcodec's `aac` on Linux) and `apksim.avc.encoder` (H.264 from input buffers or an input Surface; `H264Encoder.openYuv`: an
 ordinary VideoToolbox session, OpenH264 on Linux). Robolectric's bookkeeping gives each input one output of the same
 number, which no encoder of sound can keep to, so `ShadowSimMediaCodec` sends every call on an encoder to `SimEncoder`,
 which has 4 input and 8 output buffers of its own, encodes inside `queueInputBuffer`, and offers no input while 16 packets
@@ -86,12 +86,33 @@ has others (OpenH264 is opened with CONSTANT_ID: by default every key frame's se
 The stream names its colours only when the format does. `getCodecInfo` gives a codec's own entry
 (it was the list's first, the H.264 decoder's, for every codec). Both are listed as software: libwebrtc and the like ask Surface input of a hardware encoder. The buffers
 are the garbage collector's after release, as an app may still hold views of them.
-Not done: `createInputSurface`. What an app draws into a codec's Surface with EGL goes to an unseen pbuffer here
-(rendering.md "GLES"), so there is no picture to encode; COLOR_FormatSurface is not listed, configure refuses it with a line on
-stderr, and `createInputSurface` throws. So Media3's Transformer and CameraX's VideoCapture, which encode from a Surface,
-still find no encoder that suits them. Nor HE-AAC, multichannel AAC or Opus, encoders of other types, and Opus in WebM through
-MediaExtractor (Media3 reads WebM itself). `MediaCodecsTest` (14 tests): tones by pitch, level and
-channel, pictures by colour after a muxer and a retriever, bit rates on noise, key frames, every listed setting opened. On
+An input Surface (`createInputSurface`, `createPersistentInputSurface` with `setInputSurface`, MediaRecorder's): `InputSurface`,
+a SurfaceTexture's Surface with no view, of the encoder's size. Every producer ends in `VideoSurfaces.publish` already (EGL by
+`EglWindow`'s readback at the swap, a Canvas, a decoder's `releaseOutputBuffer`, the simulated camera, native code's EGL and
+`ANativeWindow_unlockAndPost`), and that hands a picture for one of these to its encoder, on the thread that drew it, with its time.
+- *Times*: `eglPresentationTimeANDROID` (Java's by `ShadowSimEGL14.Extensions`, native code's in `nativegl.c`) holds for every
+  swap after it, as AOSP keeps it (Surface.cpp's `mTimestamp`). A decoder's picture has the time given to `releaseOutputBuffer`, or
+  its own. The camera's has the moment of its SENSOR_TIMESTAMP on `System.nanoTime`'s clock, as AOSP's Camera3OutputStream gives a video
+  encoder's stream (`mTimestampOffset`), so it lines up with sound an app times by that clock; the two clocks are unrelated here. A picture without one (a Canvas has no way to give it) has the time it came, on
+  `System.nanoTime`'s clock. One not later than the picture before is dropped (GraphicBufferSource's `calculateCodecTimestamp_l`).
+- *Room*: with 16 packets waiting, a swap, `lockCanvas` or a post waits until the app takes some, as a producer does for a buffer
+  on a device; stderr says so after 5 s. The camera drops its frame instead. A decoder's `releaseOutputBuffer` into the Surface
+  never waits: the packets of an app that shows pictures and takes none pile up.
+- *Size*: a window's buffers are of the encoder's size. One made on a persistent Surface that no encoder has taken yet is 1x1,
+  as a BufferQueue's default, and gets the size with its first swap; what it showed then is not encoded, where a device has that picture.
+- *The end*: `signalEndOfInputStream` gives the empty end-of-stream buffer, with time 0 as AOSP's source has it. The calls throw where
+  MediaCodec.cpp refuses them: a Surface outside the configured state, an input buffer beside a Surface, the end twice.
+- *Colours*: the picture's RGB is made BT.709 limited range, and format and stream say so.
+- *Where*: COLOR_FormatSurface is listed, and configure takes it, only where OpenGL draws (`Gl.on`: test runs with a GLES
+  library, on the image Mesa's; a running instance with `--gles on`). Elsewhere what most apps draw would come to nothing: configure
+  refuses it with a line that names the option.
+- Not done: `eglSwapBuffers` still succeeds on the Surface of a released encoder, where a device gives EGL_BAD_SURFACE; `repeat-previous-frame-after`, `max-fps-to-encoder`, `capture-rate`, `time-offset-us`, a suspension from a given time
+  (`drop-start-time-us`). An app that passes its source through OpenGL as an external texture (`SurfaceTexture.updateTexImage`: Media3's
+  Transformer on a video, CameraX's effects) still draws nothing, by rendering.md "Window surfaces" (issue 1146). CameraX's VideoCapture was not tried.
+
+Not done: HE-AAC, multichannel AAC and Opus encoders, and encoders of other types. `MediaCodecsTest`: tones by pitch, level and
+channel, pictures by colour after a muxer and a retriever, bit rates on noise, key frames, every listed setting opened, and an input
+Surface, a codec's own and a persistent one, drawn into by OpenGL, a Canvas, a decoder and native code. On
 the image it checks libavcodec's, OpenH264's and libopus's halves, in `mac-native` the Mac's. Not compared with a device.
 In async mode (Media3's default) Robolectric's start hands the app one input buffer and gives each back only when the
 output it became is released, so a player had one picture in flight and ExoPlayer decoded ~40 a second: a 1080p60
@@ -162,7 +183,10 @@ the decoder MediaCodec uses (`Frames`), so one the platform has no decoder for i
 its descriptor's path (`MediaInput`, `Descriptors`): the app may close its own right after `setDataSource`, as on a
 device. What a test registers (`ShadowMediaExtractor.addTrack`, `ShadowMediaMetadataRetriever.addMetadata`/`addFrame`)
 answers for its source as before. An Ogg file's Opus is read too (`OggOpus`: a voice note; packets across pages, the times
-from the granule positions less the lead-in; `scripts/check-media-probe.sh` has the odd files). Not done: other containers (an extractor finds no tracks in WebM, MP3, Ogg Vorbis, MPEG-TS,
+from the granule positions less the lead-in; `scripts/check-media-probe.sh` has the odd files), and a WebM's Opus, VP8, VP9 and AV1 tracks (`WebM`: laced blocks and the unknown
+lengths of a live recording too; formats as AOSP's MatroskaExtractor gives them, so a file without a duration says 0). VP8 and AV1 have
+no decoder here. Not done: other containers (an extractor finds no tracks in MP3, Ogg Vorbis, MPEG-TS; Matroska's H.264, HEVC, AAC and Vorbis
+tracks are left out; MediaMetadataRetriever and MediaPlayer know nothing of WebM),
 a muxer keeps Robolectric's bare samples for WebM, Ogg and HEIF, and for AMR, H.263, AV1 and Opus tracks in an MP4;
 stderr says so once), encrypted samples,
 `getImageAtIndex`, embedded pictures. `MediaFilesTest` in the suite (tracks, samples, a round trip through the muxer, a
@@ -170,10 +194,12 @@ frame); MediaStore's columns and thumbnails use the same code (`MediaFacts`; sto
 
 Recording and synchronisation (issue 940):
 - `ShadowSimMediaRecorder` writes MP4 or 3GP through `Mp4Writer`. A path or an open file descriptor works.
-  The recorder's input Surface takes Camera2 frames from `FakeCamera`, Canvas posts, or pictures a decoder
-  releases to it. `H264Encoder` encodes them. Pause time is taken out. The microphone is still absent, so
+  The recorder's input Surface, its own or a persistent one (`setInputSurface`), is an `InputSurface` ("Encoders" above): it takes
+  what OpenGL and a Canvas draw, Camera2 frames from `FakeCamera`, and pictures a decoder
+  releases to it. `H264Encoder` encodes them, timed from `start`: a picture's time counts on `System.nanoTime`'s clock or `SystemClock`'s,
+  whichever it is nearer to, and one from before `start` is dropped with a line on stderr (MediaCodecSource's `skip-frames-before`). Pause time is taken out. The microphone is still absent, so
   an audio track is AAC-LC silence (mono or stereo), generated at stop from the elapsed recording time.
-  An audio recording still says so through `KnownGaps`. No legacy Camera, EGL input, file rollover or size
+  An audio recording still says so through `KnownGaps`. No legacy Camera, file rollover or size
   and duration callbacks. `ShadowSimCamcorderProfile` gives both profile APIs the fake cameras' listed
   sizes up to 1080p, 30 fps, H.264 and AAC. No high-speed or time-lapse profiles.
 - `ShadowSimMediaSync` leaves the audio queue, writes and callbacks to the framework. Its clock follows
@@ -326,7 +352,7 @@ Targets: an ImageReader's Surface (Robolectric's native Surface shadow names its
 Canvas fallback, including HWUI's, stay on Robolectric's native path): YUV_420_888 as a device's NV21-backed planes (Y, then U and V views of one interleaved
 buffer, pixel stride 2, direct ByteBuffers for native readers), JPEG, RGBA_8888, or PRIVATE without planes, under the
 reader's maxImages (a frame with no free buffer is dropped, as the camera stalls on a device). A TextureView's or
-SurfaceView's Surface gets a picture through `VideoSurfaces`, as video does. Orientation follows the device: an
+SurfaceView's Surface gets a picture through `VideoSurfaces`, as video does, and an encoder's (`InputSurface`) one of its own size, timed on `System.nanoTime`'s clock ("Encoders"; `OutputConfiguration.setTimestampBase` is not read). Orientation follows the device: an
 ImageReader's buffer is the scene turned so that the rotation apps compute ((sensor + display) mod 360 front, (sensor -
 display) back) makes it upright; a TextureView shows the buffer as the camera's transform turns it (mirrored for the
 front camera) and CameraX's PreviewView corrects for the display with the view's transform, which `ShadowSimTextureView`
@@ -352,7 +378,7 @@ alone reports it. In test runs it is reachable through `executeShellCommand("apk
 serve accepts `--camera off|fake` as an app option and `camera pattern|off` from a tab. Not done: the Mac's webcam, a
 looping video file, CameraX VideoCapture, reprocessing, the flight
 recorder (no frames recorded). `CameraTest` (`-e camera fake|off` with `--camera fake|off`; CI runs both) covers
-detection, the permission, Camera2 into an ImageReader (layout, changing frames, orientation, results) and CameraX's
+detection, the permission, Camera2 into an ImageReader (layout, changing frames, orientation, results), a recorder's and an encoder's Surface, and CameraX's
 Preview and ImageAnalysis on `apksim://camera`.
 
 ## Per-instance costs (frame rate, video, audio, animations)

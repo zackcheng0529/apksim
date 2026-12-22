@@ -60,6 +60,8 @@ A=(-f lavfi -i sine=frequency=1000:sample_rate=44100:duration=1 -ac 2)
 "${F[@]}" -f lavfi -i sine=frequency=1000:sample_rate=22050:duration=1 -ac 2 -c:a aac -b:a 48k -f adts "$OUT/aac-lc-22k.adts"
 "${F[@]}" "${A[@]}" -c:a libmp3lame -b:a 96k "$OUT/mp3.mp3"
 "${F[@]}" -f lavfi -i sine=frequency=1000:sample_rate=48000:duration=1 -ac 2 -c:a libopus -b:a 64k "$OUT/opus.ogg"
+# The same packets in WebM.
+"${F[@]}" -i "$OUT/opus.ogg" -c copy -fflags +bitexact "$OUT/opus.webm"
 "${F[@]}" "${A[@]}" -c:a flac "$OUT/flac.flac"
 
 # HLS (H.264 with B-frames and AAC in MPEG-TS, 2 segments of about half a second): served by the fixture server over the

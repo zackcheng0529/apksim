@@ -10,9 +10,16 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
+import android.media.MediaRecorder
+import android.opengl.EGL14
+import android.opengl.EGLConfig
+import android.opengl.EGLExt
+import android.opengl.GLES20
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
+import android.view.Surface
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.ByteArrayOutputStream
@@ -33,6 +40,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -344,7 +352,7 @@ class MediaCodecsTest {
           b.clear()
           val n = e.readSampleData(b, 0)
           if (n < 0) break
-          add(Packet(ByteArray(n).also { b.position(0); b.get(it) }, e.sampleTime, 0))
+          add(Packet(ByteArray(n).also { b.position(0); b.get(it) }, e.sampleTime, e.sampleFlags))
           e.advance()
         }
       }
@@ -360,8 +368,34 @@ class MediaCodecsTest {
 
   /** A voice note: an Ogg file of Opus, read by the framework's extractor and decoded by the framework's codec. */
   @Test
-  fun anOpusFileIsHeard() {
-    val (format, packets) = extract(asset("opus.ogg").path)
+  fun anOpusFileIsHeard() = opusIsHeard("opus.ogg")
+
+  /** The same packets in WebM. */
+  @Test
+  fun anOpusFileInWebMIsHeard() = opusIsHeard("opus.webm")
+
+  /** A WebM's pictures: the format a decoder takes, and frames in order, the first of them the key frame. */
+  @Test
+  fun aWebMsPicturesAreDecoded() {
+    val (format, packets) = extract(asset("vp9.webm").path)
+    assertEquals(MediaFormat.MIMETYPE_VIDEO_VP9, format.getString(MediaFormat.KEY_MIME))
+    assertEquals("key frames", listOf(0), packets.indices.filter { packets[it].key })
+    val name = MediaCodecList(MediaCodecList.REGULAR_CODECS).findDecoderForFormat(format)
+    assumeTrue("no VP9 decoder on this machine", name != null)
+    val codec = MediaCodec.createByCodecName(name!!)
+    try {
+      codec.configure(format, null, null, 0)
+      codec.start()
+      val out = run(codec) { c, i, n -> packets.getOrNull(n)?.let { c.getInputBuffer(i)!!.put(it.bytes); it.bytes.size to it.timeUs } }
+      assertEquals(packets.map { it.timeUs }, out.packets.map { it.timeUs })
+      assertEquals(format.getInteger(MediaFormat.KEY_WIDTH), out.format.getInteger(MediaFormat.KEY_WIDTH))
+    } finally {
+      codec.release()
+    }
+  }
+
+  private fun opusIsHeard(file: String) {
+    val (format, packets) = extract(asset(file).path)
     assertEquals(MediaFormat.MIMETYPE_AUDIO_OPUS, format.getString(MediaFormat.KEY_MIME))
     assertEquals(48_000, format.getInteger(MediaFormat.KEY_SAMPLE_RATE))
     val head = format.getByteBuffer("csd-0")!!
@@ -489,7 +523,10 @@ class MediaCodecsTest {
     }
   }
 
-  private fun assertPictures(what: String, o: Output, frames: Int) {
+  private fun assertPictures(what: String, o: Output, frames: Int) = movie(o) { assertColours(what, it, frames, 0) }
+
+  /** [o] in an MP4 file, opened for [look]. */
+  private fun movie(o: Output, look: (MediaMetadataRetriever) -> Unit) {
     val file = File(context.cacheDir, "encoded.mp4")
     val muxer = MediaMuxer(file.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
     val track = muxer.addTrack(o.format)
@@ -499,8 +536,14 @@ class MediaCodecsTest {
     muxer.release()
     val r = MediaMetadataRetriever()
     r.setDataSource(file.path)
+    look(r)
+    r.release()
+    file.delete()
+  }
+
+  private fun assertColours(what: String, r: MediaMetadataRetriever, frames: Int, fromUs: Long) {
     for (n in 5 until frames step 10) {
-      val b = r.getFrameAtTime(time(n), MediaMetadataRetriever.OPTION_CLOSEST)
+      val b = r.getFrameAtTime(fromUs + time(n), MediaMetadataRetriever.OPTION_CLOSEST)
       assertNotNull("$what: no picture $n", b)
       assertEquals("$what: width", w, b!!.width)
       assertEquals("$what: height", h, b.height)
@@ -511,8 +554,6 @@ class MediaCodecsTest {
         assertTrue("$what, picture $n, ${if (below) "below" else "above"} ${if (right) "right" else "left"}: $got for $want", got.zip(want).all { (a, e) -> abs(a - e) <= 16 })
       }
     }
-    r.release()
-    file.delete()
   }
 
   private fun bytes(b: ByteBuffer) = ByteArray(b.remaining()).also { b.duplicate().get(it) }
@@ -587,6 +628,426 @@ class MediaCodecsTest {
     assertTrue("$high bits a second for 4,000,000", high < 6_500_000)
     val changed = size(4_000_000, 400_000)
     assertTrue("a lower rate from the middle on: $changed", changed.takeLast(15).sum() * 2 < changed.subList(12, 27).sum())
+  }
+
+  // ------------------------------------------------------------------------------------------------ an input Surface
+
+  /** A Surface as OpenGL's window, in a context of its own on this thread. */
+  private class GlWindow(surface: Surface) {
+    private val dpy = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+    private val config: EGLConfig
+    private val ctx: android.opengl.EGLContext
+    private var window: android.opengl.EGLSurface
+
+    init {
+      val version = IntArray(2)
+      check(EGL14.eglInitialize(dpy, version, 0, version, 1)) { "eglInitialize" }
+      val configs = arrayOfNulls<EGLConfig>(1)
+      val attribs = intArrayOf(EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
+        EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT, EGLExt.EGL_RECORDABLE_ANDROID, 1, EGL14.EGL_NONE)
+      check(EGL14.eglChooseConfig(dpy, attribs, 0, configs, 0, 1, IntArray(1), 0)) { "eglChooseConfig" }
+      config = configs[0]!!
+      ctx = EGL14.eglCreateContext(dpy, config, EGL14.EGL_NO_CONTEXT, intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0)
+      window = EGL14.eglCreateWindowSurface(dpy, config, surface, intArrayOf(EGL14.EGL_NONE), 0)
+      check(EGL14.eglMakeCurrent(dpy, window, window, ctx)) { "eglMakeCurrent: ${EGL14.eglGetError()}" }
+    }
+
+    fun size() = IntArray(2).also {
+      EGL14.eglQuerySurface(dpy, window, EGL14.EGL_WIDTH, it, 0)
+      EGL14.eglQuerySurface(dpy, window, EGL14.EGL_HEIGHT, it, 1)
+    }.toList()
+
+    /** Swaps, with [timeUs] as the picture's time if there is one. */
+    fun swap(timeUs: Long? = null) {
+      if (timeUs != null) assertTrue("eglPresentationTimeANDROID", EGLExt.eglPresentationTimeANDROID(dpy, window, timeUs * 1000))
+      assertTrue("eglSwapBuffers", EGL14.eglSwapBuffers(dpy, window))
+    }
+
+    fun close() {
+      EGL14.eglMakeCurrent(dpy, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+      EGL14.eglDestroySurface(dpy, window)
+      EGL14.eglDestroyContext(dpy, ctx)
+      EGL14.eglTerminate(dpy)
+    }
+  }
+
+  /** Picture [n]'s four quarters by scissored clears, whose y goes up. */
+  private fun glPicture(n: Int) {
+    GLES20.glEnable(GLES20.GL_SCISSOR_TEST)
+    for (right in listOf(false, true)) for (below in listOf(false, true)) {
+      val (r, g, b) = colour(n, right, below).drop(3)
+      GLES20.glScissor(if (right) w / 2 else 0, if (below) 0 else h / 2, w / 2, h / 2)
+      GLES20.glClearColor(r / 255f, g / 255f, b / 255f, 1f)
+      GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+    }
+  }
+
+  private fun canvasPicture(c: android.graphics.Canvas, n: Int) {
+    for (right in listOf(false, true)) for (below in listOf(false, true)) {
+      val (r, g, b) = colour(n, right, below).drop(3)
+      c.save()
+      c.translate(if (right) w / 2f else 0f, if (below) h / 2f else 0f)
+      c.drawRect(0f, 0f, w / 2f, h / 2f, android.graphics.Paint().apply { color = android.graphics.Color.rgb(r, g, b) })
+      c.restore()
+    }
+  }
+
+  /** An encoder for pictures drawn into a Surface. Where there is no OpenGL (apksim without a GLES library) none is listed, and that is right. */
+  private fun surfaceEncoder(format: MediaFormat = avc(colour = CodecCapabilities.COLOR_FormatSurface)): MediaCodec {
+    val type = MediaFormat.MIMETYPE_VIDEO_AVC
+    val listed = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { it.isEncoder && type in it.supportedTypes }
+      .firstOrNull { CodecCapabilities.COLOR_FormatSurface in it.getCapabilitiesForType(type).colorFormats }
+    val gl = Build.FINGERPRINT != "robolectric" || EGL14.eglQueryString(EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY).also {
+      EGL14.eglInitialize(it, IntArray(2), 0, IntArray(2), 1)
+    }, EGL14.EGL_VENDOR).orEmpty().isNotEmpty()
+    assertEquals("an encoder with an input Surface is listed where OpenGL draws", gl, listed != null)
+    assumeTrue("OpenGL", gl)
+    return encoder(format, listed!!.name)
+  }
+
+  /** Everything ready now, or with [toTheEnd] until the end of the stream, whose time is given then. */
+  private fun drain(codec: MediaCodec, out: MutableList<Packet>, formats: MutableList<MediaFormat>, toTheEnd: Boolean = false): Long {
+    val info = MediaCodec.BufferInfo()
+    val deadline = System.nanoTime() + 20_000_000_000
+    while (true) {
+      val o = codec.dequeueOutputBuffer(info, if (toTheEnd) 10_000 else 0)
+      if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) formats += codec.outputFormat
+      if (o == MediaCodec.INFO_TRY_AGAIN_LATER && !toTheEnd) return -1
+      assertTrue("no end of stream after ${out.size} outputs", System.nanoTime() < deadline)
+      if (o < 0) continue
+      if (info.size > 0) out += copy(codec.getOutputBuffer(o)!!, info)
+      codec.releaseOutputBuffer(o, false)
+      if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return info.presentationTimeUs
+    }
+  }
+
+  @Test
+  fun whatOpenGlDrawsInAnEncodersSurfaceIsEncodedAtItsTimes() {
+    val codec = surfaceEncoder()
+    val out = mutableListOf<Packet>()
+    val formats = mutableListOf<MediaFormat>()
+    try {
+      val surface = codec.createInputSurface()
+      assertTrue(surface.isValid)
+      val gl = GlWindow(surface)
+      try {
+        assertEquals("the window has the encoder's size", listOf(w, h), gl.size())
+        codec.start()
+        assertThrows("input buffers beside a Surface", IllegalStateException::class.java) { codec.dequeueInputBuffer(0) }
+        for (n in 0 until 40) {
+          glPicture(n)
+          gl.swap(time(n))
+          if (n == 20) gl.swap()  // the time stays what it was, so this one is dropped
+          drain(codec, out, formats)
+        }
+        codec.signalEndOfInputStream()
+        assertThrows("the end twice", IllegalStateException::class.java) { codec.signalEndOfInputStream() }
+        drain(codec, out, formats, toTheEnd = true)
+      } finally {
+        gl.close()
+        surface.release()
+      }
+    } finally {
+      codec.release()
+    }
+    val o = Output(formats.single(), out, 0)
+    assertTrue("the parameter sets come first", o.all.first().config)
+    assertEquals("a packet a picture, at its time", (0 until 40).map(::time), o.packets.map { it.timeUs })
+    assertEquals("key frames once a second", listOf(0, 30), o.packets.indices.filter { o.packets[it].key })
+    assertPictures("drawn with OpenGL", o, 40)
+  }
+
+  /** Pictures without a time have the one they came at, on System.nanoTime's clock. */
+  @Test
+  fun whatACanvasDrawsInAnEncodersSurfaceIsEncoded() {
+    val codec = surfaceEncoder()
+    val out = mutableListOf<Packet>()
+    val formats = mutableListOf<MediaFormat>()
+    val from = System.nanoTime() / 1000
+    try {
+      val surface = codec.createInputSurface()
+      codec.start()
+      for (n in 0 until 40) {
+        val c = if (n % 2 == 0) surface.lockCanvas(null) else surface.lockHardwareCanvas()
+        assertEquals("the canvas has the encoder's size", w to h, c.width to c.height)
+        canvasPicture(c, n)
+        surface.unlockCanvasAndPost(c)
+        Thread.sleep(2)
+        drain(codec, out, formats)
+      }
+      codec.signalEndOfInputStream()
+      drain(codec, out, formats, toTheEnd = true)
+      surface.release()
+    } finally {
+      codec.release()
+    }
+    val times = out.filter { !it.config }.map { it.timeUs }
+    assertEquals(40, times.size)
+    assertTrue("$times go forward", times.zipWithNext().all { (a, b) -> b > a })
+    assertTrue("$times are from $from on", times.first() >= from && times.last() <= System.nanoTime() / 1000)
+    // At even times, for the pictures to be looked for by.
+    val even = out.filter { it.config } + out.filter { !it.config }.mapIndexed { n, p -> Packet(p.bytes, time(n), p.flags) }
+    assertPictures("drawn on a Canvas", Output(formats.single(), even, 0), 40)
+  }
+
+  /** One Surface for one encoder after another, with callbacks, as CameraX's recorder has it. */
+  @Test
+  fun aPersistentSurfaceGoesFromOneEncoderToTheNext() {
+    val surface = MediaCodec.createPersistentInputSurface()
+    val thread = HandlerThread("codec").apply { start() }
+    val codec = surfaceEncoder()
+    var gl: GlWindow? = null
+    try {
+      for (round in 0..1) {
+        codec.reset()
+        val out = java.util.Collections.synchronizedList(mutableListOf<Packet>())
+        val done = CompletableFuture<MediaFormat>()
+        codec.setCallback(object : MediaCodec.Callback() {
+          override fun onInputBufferAvailable(c: MediaCodec, i: Int) {
+            done.completeExceptionally(AssertionError("input buffer $i beside a Surface"))
+          }
+
+          override fun onOutputBufferAvailable(c: MediaCodec, i: Int, info: MediaCodec.BufferInfo) {
+            if (info.size > 0) out += copy(c.getOutputBuffer(i)!!, info)
+            c.releaseOutputBuffer(i, false)
+            if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) done.complete(c.outputFormat)
+          }
+
+          override fun onOutputFormatChanged(c: MediaCodec, format: MediaFormat) {
+            if (out.isNotEmpty()) done.completeExceptionally(AssertionError("a format after ${out.size} buffers"))
+          }
+
+          override fun onError(c: MediaCodec, e: MediaCodec.CodecException) {
+            done.completeExceptionally(e)
+          }
+        }, Handler(thread.looper))
+        codec.configure(avc(colour = CodecCapabilities.COLOR_FormatSurface), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        codec.setInputSurface(surface)
+        val window = gl ?: GlWindow(surface).also { gl = it }
+        codec.start()
+        for (n in 0 until 40) {
+          glPicture(n + 10 * round)
+          window.swap(time(n) + round * 10_000_000)
+        }
+        codec.signalEndOfInputStream()
+        val format = done.get(30, TimeUnit.SECONDS)
+        assertEquals("round $round", (0 until 40).map { time(it) + round * 10_000_000 }, out.filter { !it.config }.map { it.timeUs })
+        if (round == 0) assertPictures("round $round", Output(format, out, 0), 40)
+      }
+      val other = Surface(android.graphics.SurfaceTexture(false))
+      assertThrows(IllegalArgumentException::class.java) { codec.setInputSurface(other) }
+      other.release()
+    } finally {
+      gl?.close()
+      codec.release()
+      surface.release()
+      thread.quitSafely()
+    }
+  }
+
+  /** A window's buffers have no size of their own until an encoder takes the Surface: its first picture is no 1x1 one. */
+  @Test
+  fun aWindowMadeBeforeAnEncoderHasItsSurfaceDrawsWholePictures() {
+    val codec = surfaceEncoder()
+    val surface = MediaCodec.createPersistentInputSurface()
+    val gl = GlWindow(surface)
+    val out = mutableListOf<Packet>()
+    val formats = mutableListOf<MediaFormat>()
+    try {
+      codec.setInputSurface(surface)
+      codec.start()
+      for (n in 0 until 40) {
+        glPicture(n)
+        gl.swap(time(n))
+        drain(codec, out, formats)
+      }
+      codec.signalEndOfInputStream()
+      drain(codec, out, formats, toTheEnd = true)
+      assertEquals(listOf(w, h), gl.size())
+    } finally {
+      gl.close()
+      codec.release()
+      surface.release()
+    }
+    // (apksim loses the first, drawn before its window had the size; a device has it.)
+    val times = out.filter { !it.config }.map { it.timeUs }
+    assertEquals((40 - times.size until 40).map { time(it) }, times)
+    assertTrue("${times.size} pictures", times.size >= 39)
+    movie(Output(formats.single(), out, 0)) { r ->
+      assertColours("window first", r, 40, 0)
+      val c = r.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST)!!.let { it.getPixel(w / 4, h / 4) to it.getPixel(w * 3 / 4, h * 3 / 4) }
+      assertTrue("the first picture is of one colour: ${Integer.toHexString(c.first)}", c.first != c.second)
+    }
+  }
+
+  /** Native code's EGL (libEGL.so) and ANativeWindow_lock (testapks/loader-fixture/eglfixture.c), as an engine records with. */
+  @Test
+  fun whatNativeCodeDrawsInAnEncodersSurfaceIsEncoded() {
+    val codec = surfaceEncoder()
+    val out = mutableListOf<Packet>()
+    val formats = mutableListOf<MediaFormat>()
+    try {
+      assumeTrue("no EGL for native code on this machine", Build.FINGERPRINT != "robolectric" || EglFixture.available())
+      val surface = codec.createInputSurface()
+      codec.start()
+      assertEquals("ok ${w}x$h", EglFixture.window(surface))
+      assertEquals("ok", EglFixture.software(surface))
+      codec.signalEndOfInputStream()
+      drain(codec, out, formats, toTheEnd = true)
+      surface.release()
+    } finally {
+      codec.release()
+    }
+    val packets = out.filter { !it.config }
+    assertEquals("the times it gave, then the clock's", listOf(1_000_000L, 1_100_000L), packets.map { it.timeUs }.dropLast(1))
+    assertTrue("${packets.last().timeUs}", packets.last().timeUs > 1_100_000)
+    val even = out.filter { it.config } + packets.mapIndexed { n, p -> Packet(p.bytes, time(n), p.flags) }
+    val (red, green, blue) = listOf(android.graphics.Color.RED, android.graphics.Color.GREEN, android.graphics.Color.BLUE)
+    movie(Output(formats.single(), even, 0)) { r ->
+      for ((n, rest) in listOf(1 to blue, 2 to green)) {
+        val b = r.getFrameAtTime(time(n), MediaMetadataRetriever.OPTION_CLOSEST)!!
+        for ((x, y, want) in listOf(Triple(1, 1, red), Triple(3, 1, rest), Triple(1, 3, rest), Triple(3, 3, rest))) {
+          val got = b.getPixel(w * x / 4, h * y / 4)
+          val off = listOf(16, 8, 0).maxOf { abs((got shr it and 255) - (want shr it and 255)) }
+          assertTrue("picture $n at $x/4, $y/4: ${Integer.toHexString(got)} for ${Integer.toHexString(want)}", off <= 24)
+        }
+      }
+    }
+  }
+
+  /** A transcoder without OpenGL: what a decoder shows goes straight into the encoder, at its own times. */
+  @Test
+  fun aDecodersPicturesGoIntoAnEncodersSurface() {
+    val codec = surfaceEncoder()
+    val source = encodePictures(avc(), 40)
+    val out = mutableListOf<Packet>()
+    val formats = mutableListOf<MediaFormat>()
+    val decoder = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+    try {
+      val surface = codec.createInputSurface()
+      codec.start()
+      decoder.configure(source.format, surface, null, 0)
+      decoder.start()
+      val info = MediaCodec.BufferInfo()
+      var fed = 0
+      while (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM == 0) {
+        val i = if (fed <= 40) decoder.dequeueInputBuffer(2_000) else -1
+        if (i >= 0) {
+          val p = source.packets.getOrNull(fed++)
+          if (p != null) decoder.getInputBuffer(i)!!.put(p.bytes)
+          decoder.queueInputBuffer(i, 0, p?.bytes?.size ?: 0, p?.timeUs ?: 0, if (p == null) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0)
+        }
+        val o = decoder.dequeueOutputBuffer(info, 2_000)
+        if (o >= 0) decoder.releaseOutputBuffer(o, true)
+        drain(codec, out, formats)
+      }
+      codec.signalEndOfInputStream()
+      drain(codec, out, formats, toTheEnd = true)
+      surface.release()
+    } finally {
+      decoder.release()
+      codec.release()
+    }
+    val o = Output(formats.single(), out, 0)
+    assertEquals((0 until 40).map(::time), o.packets.map { it.timeUs })
+    assertPictures("decoded and encoded again", o, 40)
+  }
+
+  /** An app that draws faster than it takes the packets away waits, and goes on when it does. */
+  @Test
+  fun aDrawingThreadWaitsForAnEncoderNobodyEmpties() {
+    val codec = surfaceEncoder()
+    try {
+      val surface = codec.createInputSurface()
+      codec.start()
+      val drawn = java.util.concurrent.atomic.AtomicInteger()
+      val drawing = Thread {
+        for (n in 0 until 60) {
+          val c = surface.lockCanvas(null)
+          canvasPicture(c, n)
+          surface.unlockCanvasAndPost(c)
+          drawn.incrementAndGet()
+        }
+      }.apply { start() }
+      drawing.join(1_500)
+      assertTrue("all ${drawn.get()} pictures were taken with nobody to take the packets", drawing.isAlive)
+      val out = mutableListOf<Packet>()
+      val until = System.nanoTime() + 20_000_000_000
+      while (drawing.isAlive && System.nanoTime() < until) drain(codec, out, mutableListOf())
+      assertFalse("still waiting after ${drawn.get()}", drawing.isAlive)
+      codec.signalEndOfInputStream()
+      drain(codec, out, mutableListOf(), toTheEnd = true)
+      assertEquals("none is lost", 60, out.count { !it.config })
+    } finally {
+      codec.release()
+    }
+  }
+
+  @Test
+  fun anInputSurfaceIsForAnEncoderConfiguredForOne() {
+    val codec = surfaceEncoder()
+    try {
+      codec.createInputSurface().release()
+      codec.start()
+      assertThrows("after start", IllegalStateException::class.java) { codec.createInputSurface() }
+      codec.stop()
+      codec.configure(avc(), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+      assertThrows("with input buffers", IllegalStateException::class.java) { codec.createInputSurface() }
+      codec.start()
+      assertThrows("without a Surface", IllegalStateException::class.java) { codec.signalEndOfInputStream() }
+      assertTrue(codec.dequeueInputBuffer(1_000_000) >= 0)
+    } finally {
+      codec.release()
+    }
+  }
+
+  /** MediaRecorder's Surface, its own and a persistent one, drawn with OpenGL: the movie has the pictures, timed from start(). */
+  @Test
+  @Suppress("DEPRECATION")
+  fun whatOpenGlDrawsForAMediaRecorderIsInItsMovie() {
+    surfaceEncoder().release()
+    val persistent = MediaCodec.createPersistentInputSurface()
+    for (own in listOf(true, false)) {
+      val file = File(context.cacheDir, "recorded.mp4")
+      val recorder = MediaRecorder()
+      try {
+        recorder.setVideoSource(MediaRecorder.VideoSource.SURFACE)
+        recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+        recorder.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
+        recorder.setVideoSize(w, h)
+        recorder.setVideoFrameRate(30)
+        recorder.setVideoEncodingBitRate(1_000_000)
+        recorder.setOutputFile(file.path)
+        if (!own) recorder.setInputSurface(persistent)
+        recorder.prepare()
+        val gl = GlWindow(if (own) recorder.surface else persistent)
+        try {
+          recorder.start()
+          val from = System.nanoTime() / 1000
+          glPicture(20)
+          gl.swap(from - 5_000_000)  // from before the start: not in the movie
+          for (n in 0 until 40) {
+            glPicture(n)
+            gl.swap(from + 1000 + time(n))
+          }
+          recorder.stop()
+        } finally {
+          gl.close()
+        }
+      } finally {
+        recorder.release()
+      }
+      val (_, samples) = extract(file.path)
+      val times = samples.map { it.timeUs - samples[0].timeUs }
+      assertEquals("own Surface $own", 40, times.size)
+      for (n in 0 until 40) assertTrue("own Surface $own: $times", abs(times[n] - time(n)) <= 1000)
+      val r = MediaMetadataRetriever()
+      r.setDataSource(file.path)
+      assertColours("own Surface $own", r, 40, samples[0].timeUs)
+      r.release()
+      file.delete()
+    }
+    persistent.release()
   }
 
   // ------------------------------------------------------------------------------------------------ the list

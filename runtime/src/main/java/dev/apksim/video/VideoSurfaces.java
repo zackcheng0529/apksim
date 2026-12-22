@@ -251,6 +251,9 @@ public final class VideoSurfaces {
     for (SurfaceTexture t : ENTRIES.keySet()) {
       if (name.equals(t.toString())) return t;
     }
+    for (SurfaceTexture t : InputSurface.textures()) {
+      if (name.equals(t.toString())) return t;
+    }
     return null;
   }
 
@@ -267,9 +270,11 @@ public final class VideoSurfaces {
     e.bufferSize = width > 0 && height > 0 && width <= 16384 && height <= 16384 ? (long) width << 32 | height : 0;
   }
 
-  /** [surface]'s buffer size, {width, height}, or null when nothing set one. */
+  /** [surface]'s buffer size, {width, height}, or null when nothing set one. An encoder's is the size it encodes. */
   public static int[] bufferSize(SurfaceTexture surface) {
     Entry e = surface == null ? null : ENTRIES.get(surface);
+    InputSurface input = e == null ? InputSurface.of(surface) : null;
+    if (input != null) return new int[] {input.width(), input.height()};
     long size = e == null ? 0 : e.bufferSize;
     return size == 0 ? null : new int[] {(int) (size >>> 32), (int) size};
   }
@@ -285,8 +290,17 @@ public final class VideoSurfaces {
    * pictures that came since it last heard, as the view shows only the latest.
    */
   public static void publish(SurfaceTexture surface, Bitmap picture) {
+    publish(surface, picture, InputSurface.NOW);
+  }
+
+  /** The same, with the picture's time in nanoseconds: for an encoder, which has it in its stream. A view shows it at once. */
+  public static void publish(SurfaceTexture surface, Bitmap picture, long timeNs) {
     Entry e = ENTRIES.get(surface);
-    if (e == null) return;
+    if (e == null) {
+      InputSurface input = picture == null ? null : InputSurface.of(surface);
+      if (input != null) input.picture(picture, timeNs);
+      return;
+    }
     if (picture != null) {
       published.incrementAndGet();
       e.pictures.incrementAndGet();

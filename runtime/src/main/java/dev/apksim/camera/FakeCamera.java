@@ -46,8 +46,8 @@ import org.robolectric.util.ReflectionHelpers;
  * <p>Targets: an ImageReader's Surface gets an Image of the reader's size and format ({@link ShadowSimImageReader}:
  * YUV_420_888 laid out as a device's NV21-backed planes, JPEG, RGBA_8888, or PRIVATE without planes), whose timestamp
  * is the result's SENSOR_TIMESTAMP, which CameraX matches them by. A TextureView's or SurfaceView's Surface (a preview)
- * gets a picture in {@link VideoSurfaces}, as a decoded video does. Anything else (an encoder's input Surface) gets
- * nothing. The buffer an ImageReader gets is the scene turned so that rotating it by the rotation apps compute from
+ * gets a picture in {@link VideoSurfaces}, as a decoded video does. An encoder's input Surface gets the buffer
+ * as an ImageReader does, at its size, with the frame's time on System.nanoTime's clock. Anything else gets nothing. The buffer an ImageReader gets is the scene turned so that rotating it by the rotation apps compute from
  * the sensor orientation and the display's rotation makes it upright (front: (270 + display) mod 360, back: (90 -
  * display) mod 360); a preview is shown as a device's compositor shows the buffer, turned into the display's natural
  * orientation, and mirrored for the front camera.
@@ -504,7 +504,7 @@ public final class FakeCamera {
   private static void tick(long gen) {
     try {
       if (stale(gen)) return;
-      long now = SystemClock.elapsedRealtimeNanos();
+      long now = SystemClock.elapsedRealtimeNanos(), monotonic = System.nanoTime();
       long wall = System.currentTimeMillis();
       WORKER.get().displayRotation = displayRotation();
       for (Map.Entry<CameraDevice, DeviceState> e : DEVICES.entrySet()) {
@@ -540,7 +540,7 @@ public final class FakeCamera {
           d.lastTimestamp = timestamp;
           seq.lastFrame = frameNumber;
         }
-        frame(gen, device, seq, request, frameNumber, timestamp, wall, lastOfSequence);
+        frame(gen, device, seq, request, frameNumber, timestamp, monotonic, wall, lastOfSequence);
         states(d);
       }
       if (DEVICES.isEmpty()) stopIfIdle(gen);
@@ -550,7 +550,7 @@ public final class FakeCamera {
   }
 
   private static void frame(long gen, CameraDevice device, Sequence seq, CaptureRequest request, long frameNumber,
-      long timestamp, long wall, boolean lastOfSequence) {
+      long timestamp, long monotonic, long wall, boolean lastOfSequence) {
     long n = WORKER.get().sceneFrame++;
     frames.incrementAndGet();
     CameraCaptureSession session = seq.session;
@@ -559,7 +559,7 @@ public final class FakeCamera {
       if (stale(gen)) return;
       try {
         Integer jpeg = request.get(CaptureRequest.JPEG_ORIENTATION);
-        deliver(target, device.getId(), n, wall, timestamp, jpeg == null ? 0 : jpeg);
+        deliver(target, device.getId(), n, wall, timestamp, monotonic, jpeg == null ? 0 : jpeg);
       } catch (RuntimeException ex) {
         System.err.println("[apksim] camera: a frame for " + target + ": " + ex);
       }
@@ -586,9 +586,18 @@ public final class FakeCamera {
     return front(cameraId) ? (sensor + displayRotation) % 360 : (sensor - displayRotation + 360) % 360;
   }
 
-  private static void deliver(Surface target, String cameraId, long n, long wall, long timestamp, int jpegOrientation) {
-    if (target instanceof dev.apksim.video.ShadowSimMediaRecorder.Input input) {
-      input.post(raw(input.width, input.height, imageRotation(cameraId), n, wall));
+  /**
+   * [timestamp]: the sensor's, on SystemClock.elapsedRealtimeNanos (SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME). An encoder gets
+   * [monotonic] instead, the same moment on System.nanoTime, as AOSP's Camera3OutputStream turns the times of a video
+   * encoder's stream into CLOCK_MONOTONIC's (mTimestampOffset): an app times its sound by that.
+   */
+  private static void deliver(Surface target, String cameraId, long n, long wall, long timestamp, long monotonic, int jpegOrientation) {
+    dev.apksim.video.InputSurface input = dev.apksim.video.InputSurface.of(target);
+    if (input != null) {
+      int w = input.width(), h = input.height();
+      outputs.put("encoder@" + Integer.toHexString(System.identityHashCode(target)), w + "x" + h);
+      if (input.room()) VideoSurfaces.publish(input.texture, raw(w, h, imageRotation(cameraId), n, wall), monotonic);
+      else dropped.incrementAndGet();
       return;
     }
     ImageReader reader = readerOf(target);

@@ -37,7 +37,7 @@ This page is about apksim, the open-source project at [github.com/aglose/apksim]
 | **WebView** | Pages do not load: `loadUrl`, `loadData` and `postUrl` return, the view stays blank, and `WebViewClient` is never called. See [WebView pages](#webview-pages). |
 | **SMS, microphone** | `SmsManager` sends nothing and calls no sent or delivered intent back; `MediaRecorder` writes silent AAC audio. It never opens the host microphone. |
 | **Processes (`android:process`)** | One process per app: activities, services and receivers declared in another process run in the app's one process; a content provider declared in another process is not created. See [One process per app](#one-process-per-app). |
-| **Software rendering into a texture** | `Surface.lockCanvas` on a TextureView's surface supports full-frame redraws, including Rive's Canvas fallback. `lockHardwareCanvas` on that surface is unsupported. |
+| **Software rendering into a texture** | `Surface.lockCanvas` on a TextureView's surface supports full-frame redraws, including Rive's Canvas fallback. `lockHardwareCanvas` on that surface gives a software canvas of the same size. |
 | **`GLSurfaceView` and `VideoView`** | A `GLSurfaceView` calls its renderer at the display's rate, and shows what it draws with `--gles on`; without it the view stays blank, as nothing is drawn. The same goes for an app's own EGL code on a `TextureView` or `SurfaceView`, as long as Java or Kotlin makes the context and calls `eglSwapBuffers`: native code can draw in between. (On an Apple Silicon Mac a library's own EGL shows its frames too, also without `--gles on`: see native code below.) In test runs (`--instrument`) only a `TextureView` shows its frames: a `SurfaceView` or `GLSurfaceView` gets no surface there. A `VideoView` prepares, reports its position and completes on time, without picture or sound. Media3 (ExoPlayer) shows video. |
 | **Background work** | Supported: started/bound services, JobScheduler, WorkManager, alarms, and simulated FCM pushes (`push`). |
 
@@ -60,8 +60,14 @@ The supported answer today is one process per app. An app whose processes keep s
 
 With `--camera fake`, use Camera2 and `MediaRecorder.VideoSource.SURFACE` to record the simulated
 camera. Both camcorder profile APIs report sizes up to 1080p. The recorder writes H.264 video and
-silent AAC audio in MP4 or 3GP files. It also accepts Canvas frames. CameraX VideoCapture, the legacy
-camera API, EGL recording, and recording limits and file rollover are unsupported.
+silent AAC audio in MP4 or 3GP files. It also accepts Canvas frames, and with
+[`--gles on`](devices-and-launch-options.md) what the app draws with OpenGL. CameraX VideoCapture, the
+legacy camera API, and recording limits and file rollover are unsupported.
+
+`MediaCodec`'s H.264 encoder takes an input Surface (`createInputSurface`, `COLOR_FormatSurface`) where
+the app's OpenGL draws: in test runs with an OpenGL ES library, and in a running instance with
+`--gles on`. Video or camera pictures drawn into it from a `SurfaceTexture` (`updateTexImage`), as
+Media3's Transformer does, do not arrive.
 
 `MediaExtractor`, `MediaMetadataRetriever` and `MediaPlayer` can open finite HTTP and HTTPS sources.
 The extractor and retriever download the file during `setDataSource`, so call it off the UI thread.

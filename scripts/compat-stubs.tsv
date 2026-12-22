@@ -414,7 +414,6 @@ android.opengl.EGL15	eglGetPlatformDisplay(IJ[JI)Landroid/opengl/EGLDisplay;
 android.opengl.EGL15	eglGetSyncAttrib(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLSync;I[JI)Z
 android.opengl.EGL15	eglWaitSync(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLSync;I)Z
 android.opengl.EGLExt	eglGetNativeClientBufferANDROID(Landroid/hardware/HardwareBuffer;)J
-android.opengl.EGLExt	eglPresentationTimeANDROID(Landroid/opengl/EGLDisplay;Landroid/opengl/EGLSurface;J)Z
 android.opengl.ETC1	decodeBlock(Ljava/nio/Buffer;Ljava/nio/Buffer;)V
 android.opengl.ETC1	decodeImage(Ljava/nio/Buffer;Ljava/nio/Buffer;IIII)V
 android.opengl.ETC1	encodeBlock(Ljava/nio/Buffer;ILjava/nio/Buffer;)V

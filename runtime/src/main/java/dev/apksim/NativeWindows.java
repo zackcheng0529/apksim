@@ -8,6 +8,7 @@ import android.view.SurfaceView;
 import android.view.TextureView;
 import android.view.View;
 import dev.apksim.video.EglWindow;
+import dev.apksim.video.InputSurface;
 import dev.apksim.video.ShadowSimSurface;
 import dev.apksim.video.ShadowSimSurfaceTexture;
 import dev.apksim.video.ShadowSimSurfaceView;
@@ -133,14 +134,16 @@ final class NativeWindows {
 
   /**
    * A frame of [width] x [height] pixels in a Bitmap's byte order, top row first: shown by the view of the window's
-   * Surface. Returns the display's frame time in nanoseconds, which eglSwapBuffers waits out before the next frame, or
+   * Surface, or taken by the encoder whose Surface it is, with [time] (nanoseconds, or InputSurface.NOW). Returns the display's frame time in nanoseconds, which eglSwapBuffers waits out before the next frame, or
    * 0 when nothing shows the frames or in a test run (which draws as fast as it can).
    */
-  static long post(Object window, ByteBuffer pixels, int width, int height) {
+  static long post(Object window, ByteBuffer pixels, int width, int height, long time) {
     Window w = (Window) window;
     SurfaceTexture t = w.texture;
     View view = t == null ? null : VideoSurfaces.viewOf(t);
-    if (view == null || width <= 0 || height <= 0) return 0;
+    InputSurface input = view == null ? InputSurface.of(t) : null;
+    if (view == null && input == null || width <= 0 || height <= 0) return 0;
+    if (input != null) input.awaitRoom();
     Bitmap b;
     synchronized (w) {
       int slot = VideoSurfaces.spare(w.pool, w.next, width, height);
@@ -150,7 +153,9 @@ final class NativeWindows {
       if (b.hasAlpha() != alpha) b.setHasAlpha(alpha);
       pixels.position(0);
       b.copyPixelsFromBuffer(pixels);
+      if (input != null) VideoSurfaces.publish(t, b, time);  // read before the next frame is filled in
     }
+    if (input != null) return 0;
     VideoSurfaces.publish(t, b);
     return System.getProperty("apksim.instrument") != null ? 0 : 1_000_000_000L / Features.maxFps();
   }

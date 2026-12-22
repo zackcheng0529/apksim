@@ -257,7 +257,9 @@ way to swap (a library's own `eglSwapBuffers`) can end there too. Windows native
 - Checked by `EglPictureActivity` and `GlActivity` of `replaced-class-fixture` (`scripts/replaced-class-check.sh`, `--gles on`), and
   in a test run by `ReplacedClassesTest.anIdleWaitEndsWhileAViewIsDrawnAllTheTime` and `GlesTest` (`aViewShowsWhatNativeCodeDraws`,
   `aPictureBeingReadIsNotDrawnInto`).
-- Not done: frames for a MediaCodec's or ImageReader's surface, or a SurfaceTexture read with `updateTexImage` (issue 1146);
+- An encoder's Surface (MediaCodec's, MediaRecorder's) has its frames read the same way, opaque and with the time `eglPresentationTimeANDROID` gave
+  (media.md "Encoders"). Its swaps wait for the encoder, not for the display.
+- Not done: frames for an ImageReader's surface, or a SurfaceTexture read with `updateTexImage` (issue 1146);
   surfaces of a `TextureView.setSurfaceTexture`; EGL calls of an APK's own libraries on Linux (the plan below).
 
 ### Visible GLES and native EGL plan
