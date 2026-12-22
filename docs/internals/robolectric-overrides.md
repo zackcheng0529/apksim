@@ -460,8 +460,43 @@ not give (Xerces counts columns differently, words its errors differently and op
   Expat 2.5.0, 2.6.1, 2.6.4 and 2.7.3, so its columns and messages are not one version's. And, by hand on a plain JVM with the framework's classes, 200,000 documents (cut short, bytes
   changed, five encodings, namespaces on and off, resolvers, handlers that throw or parse again) gave the same events
   and errors as AOSP's file over the same Expat, 50,000 of them under AddressSanitizer. Not compared with a device.
-- Not done: `javax.xml.parsers`, which gives the JDK's parsers, not Android's: they open external DTDs and entities
-  (issue 1169).
+
+`javax.xml.parsers`' two factories are Android's too, for app code and for the framework's own (issue 1169). libcore's
+`SAXParserFactory` and `DocumentBuilderFactory` make `org.apache.harmony.xml.parsers`' classes, whatever the system
+properties and `META-INF/services` say; the class loaded here is the JDK's, whose Xerces opened a document's external DTD
+(a request, and an exception when it was not there) and put an external entity's file into the text. The framework jar has
+Android's: SAX over `ExpatParser`, DOM over KXmlParser and `org.apache.harmony.xml.dom`. Neither opens anything by itself.
+
+- `dev.apksim.AndroidXml` makes them. The translator sends the calls there (`MethodTranslator.XML_HOOKS`: SAX's
+  `newInstance()`, DOM's and its three siblings of API 37), `JniNames.method` the same by reflection, and `FrameworkFlattener`
+  the framework's own calls (Passpoint and entitlement documents, certificates). Not system properties: apksim parses in
+  the same JVM (`Packages`, `SystemLink`, `Instrument`) and the JDK looks the factories up itself. Both keep the JDK's parsers.
+  `SAXParserFactory` has no `newNSInstance()` and the like on Android (API 37.2); `javap -cp android.jar` shows the JDK's
+  class, which has them: unpack the class file to see Android's.
+- What Android refuses is refused, by its own code: `disallow-doctype-decl`, secure processing (`SAXNotRecognizedException`,
+  `ParserConfigurationException`), attributes, validating parsers. `setXIncludeAware(false)` throws on Android and not in the
+  JDK's base class, which these classes extend here: the flattener adds the override.
+- `javax.xml.transform` and `javax.xml.xpath` are still the JDK's, over Android's DOM, and that needed help in two places.
+  Android's DOM takes nodes of its own classes only (`importNode` casts, `adoptNode` answers null), and the JDK makes Xerces
+  documents. So a `DOMResult` without a node gets an empty Android document, as Android's own Xalan begins, and XPath over
+  an `InputSource` parses it with Android's parser. And the JDK's `SAX2DOM` passes `""` for no namespace, which Xerces made null and
+  Android's DOM keeps (`getElementsByTagNameNS(null, ..)` then finds nothing): the transformer writes SAX events to
+  `AndroidXml.DomFiller` instead, which makes it null as Xalan's `DOMBuilder` does. CDATA sections become text there, as with
+  `SAX2DOM` (Xalan keeps them): the JDK reports a section's end only at the next tag, so text after it would land in it.
+  All this only for the JDK's classes, not for a transformer or XPath the app brought.
+- Android's DOM is stricter or poorer than Xerces in ways an app meets on a device too: a Document is not cloned
+  (`NOT_SUPPORTED_ERR`), an internal entity stays an `EntityReference` without children, `compareDocumentPosition` is unsupported. A
+  parser from a SAX factory that was told nothing is namespace-aware. A transformer without a stylesheet refuses a
+  `SAXSource` over a namespace-aware `ExpatReader`: Xalan and the JDK both ask it for `namespace-prefixes` as well.
+- Checked: `JavaxXmlTest` (expected values read in AOSP's source, not a device's). `translate-all.java` before and after over
+  the test app and 13 corpus apps that name these classes: only classes that call them changed, 27 of 210,000. AntennaPod
+  reads a feed whose DTD is not there, with no request for it.
+- Not done: `XMLReaderFactory`, which gives the JDK's Xerces reader (AOSP's throws unless `org.xml.sax.driver` or a
+  service names one), and a `StreamSource` read by a transformer: these still open external DTDs and entities.
+  `SchemaFactory` works here, where AOSP finds none and throws.
+  `newInstance(String, ClassLoader)` is the JDK's and finds its internal classes. A method handle on a factory gets the
+  JDK's. With `APKSIM_FLAT_FRAMEWORK=0` the framework's own calls and `setXIncludeAware(false)` would be the JDK's and
+  SAX would lack its natives; no app starts in that mode now (`MessageQueue`'s initializer fails before the app's code).
 
 Public API that still fails so, seen in a probe of 2026-12-21, no issue yet:
 

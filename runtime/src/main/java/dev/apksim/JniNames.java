@@ -92,10 +92,15 @@ public final class JniNames {
   /**
    * The method app code's {@code m.invoke(receiver, args)} runs: the one {@link ArtAccess} answers, or for a class
    * loader's {@code loadClass} with a JNI name the method here, which gets {@link #arguments}. The call itself stays
-   * the app's, so what is thrown comes in an InvocationTargetException as ever.
+   * the app's, so what is thrown comes in an InvocationTargetException as ever. For javax.xml's parser factories it is
+   * {@link AndroidXml}'s, as for a call.
    */
   public static Method method(Method m, Object receiver, Object[] args, Class<?> caller) {
     Method open = ArtAccess.method(m, receiver, caller);
+    // (Static methods: a receiver is ignored.)
+    if (open != null && open.getName().startsWith("new") && java.lang.reflect.Modifier.isStatic(open.getModifiers())) {
+      return AndroidXml.reflected(open);
+    }
     return receiver instanceof ClassLoader && open != null ? reflected(open, receiver, args) : open;
   }
 

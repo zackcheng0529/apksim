@@ -3275,6 +3275,24 @@ final class MethodTranslator implements Opcodes {
       Map.entry("javax/net/ssl/HttpsURLConnection.setSSLSocketFactory(Ljavax/net/ssl/SSLSocketFactory;)V",
           new String[] {"setSSLSocketFactory", "(Ljavax/net/ssl/HttpsURLConnection;Ljavax/net/ssl/SSLSocketFactory;)V"}));
 
+  /**
+   * App calls to javax.xml that Android's own XML classes answer (dev.apksim.AndroidXml): the factories of the parsers,
+   * and what makes a document for the app. Each maps owner.name+descriptor to AndroidXml's static method, which takes
+   * the receiver, if there is one, as its first argument.
+   */
+  private static final Map<String, String> XML_HOOKS = Map.ofEntries(
+      Map.entry("javax/xml/parsers/SAXParserFactory.newInstance()Ljavax/xml/parsers/SAXParserFactory;", "saxFactory"),
+      Map.entry("javax/xml/parsers/DocumentBuilderFactory.newInstance()Ljavax/xml/parsers/DocumentBuilderFactory;", "domFactory"),
+      Map.entry("javax/xml/parsers/DocumentBuilderFactory.newDefaultInstance()Ljavax/xml/parsers/DocumentBuilderFactory;", "domFactory"),
+      Map.entry("javax/xml/parsers/DocumentBuilderFactory.newNSInstance()Ljavax/xml/parsers/DocumentBuilderFactory;", "domNsFactory"),
+      Map.entry("javax/xml/parsers/DocumentBuilderFactory.newDefaultNSInstance()Ljavax/xml/parsers/DocumentBuilderFactory;", "domNsFactory"),
+      Map.entry("javax/xml/transform/Transformer.transform(Ljavax/xml/transform/Source;Ljavax/xml/transform/Result;)V", "transform"),
+      Map.entry("javax/xml/transform/sax/TransformerHandler.setResult(Ljavax/xml/transform/Result;)V", "setResult"),
+      Map.entry("javax/xml/xpath/XPath.evaluate(Ljava/lang/String;Lorg/xml/sax/InputSource;)Ljava/lang/String;", "evaluate"),
+      Map.entry("javax/xml/xpath/XPath.evaluate(Ljava/lang/String;Lorg/xml/sax/InputSource;Ljavax/xml/namespace/QName;)Ljava/lang/Object;", "evaluate"),
+      Map.entry("javax/xml/xpath/XPathExpression.evaluate(Lorg/xml/sax/InputSource;)Ljava/lang/String;", "evaluate"),
+      Map.entry("javax/xml/xpath/XPathExpression.evaluate(Lorg/xml/sax/InputSource;Ljavax/xml/namespace/QName;)Ljava/lang/Object;", "evaluate"));
+
   /** The class app code should instantiate, or extend, in place of [type]. */
   static String instantiated(String type) {
     return SUBSTITUTES.getOrDefault(type, type);
@@ -3431,6 +3449,14 @@ final class MethodTranslator implements Opcodes {
       }
       if (hook != null) {
         mv.visitMethodInsn(INVOKESTATIC, "dev/apksim/net/Net", hook[0], hook[1], false);
+        return;
+      }
+    }
+    if (opcode != INVOKESPECIAL && ownerName.startsWith("javax/xml/")) {
+      String hook = XML_HOOKS.get(ownerName + "." + m.name() + m.descriptor());
+      if (hook != null) {
+        mv.visitMethodInsn(INVOKESTATIC, "dev/apksim/AndroidXml", hook,
+            opcode == INVOKESTATIC ? m.descriptor() : "(L" + ownerName + ";" + m.descriptor().substring(1), false);
         return;
       }
     }
