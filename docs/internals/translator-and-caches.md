@@ -374,6 +374,26 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
     classes, 70 of syncup's 27,429, exactly the callers). The test app's suite passes (1,034 tests, none failed).
     ART's rules are read from its source (android17-release), not compared on a device.
 
+- **`ThreadPoolExecutor.setCorePoolSize` above the pool's maximum** (`dev.apksim.ThreadPools`, issue 1194): the JDK throws
+  IllegalArgumentException, Android took that check out for a library that sets the core size before the maximum
+  ("Android-changed" in libcore's `ojluni` ThreadPoolExecutor, android16-release). Picasso does, from its network listener,
+  and the crash ended an app at startup. A call on the class, on `ScheduledThreadPoolExecutor` or on a subclass of the
+  app's (found with the app's hierarchy, as for `loadClass`), a super call, and a call through an interface of the app's
+  whose receiver turns out to be a pool, first asks whether the size is above the maximum; if so `ThreadPools` sets it as
+  libcore does. Both read the JDK's own fields, as libcore's method does, not getters an app's subclass may override; the
+  package is opened only when one is needed (a size above the maximum, or a pool of a class of the app's). Every other
+  call stays the app's own, an app's override too (its super call is the one replaced). As on Android the maximum stays
+  as it was: a task given to the pool then gets a thread by the core size, while a thread started for a task already
+  waiting finds too many threads and ends.
+  - **Siblings:** android16-release's `java.util.concurrent` compared with JDK 24's, comments left out: no other
+    constructor or setter there takes what the JDK's refuses. Two differences that throw nothing are not handled:
+    `ScheduledThreadPoolExecutor` on Android drops delayed tasks already due when it is shut down with
+    `setExecuteExistingDelayedTasksAfterShutdownPolicy(false)`, and may skip missed runs of `scheduleAtFixedRate` (a
+    compat change). Calls by reflection keep the JDK's check.
+  - **Checks:** `fixture.Pools` in the translator fixture (R8 and D8; both threw before) and `ThreadPoolTest` in the test
+    app, not run on a device. `translate-all.java`: one of the test app's 34,904 classes changes, CameraX's
+    `CameraExecutor`, which makes such a call.
+
 - What the caches leave of a launch (2026-12-12, launch.md "Apps the cache was not trained on"): with a class cache
   and load hints, three corpus apps' warm launches translate nothing on the main thread and define their 2,000-2,600
   classes mostly on the load-ahead threads (4-7% of the main thread's samples are class loading); without the cache

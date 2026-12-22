@@ -10,8 +10,12 @@ import io.mockk.mockk
 import io.mockk.mockkConstructor
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
+import io.mockk.spyk
 import io.mockk.unmockkAll
 import io.mockk.verify
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -56,6 +60,28 @@ class AccountSwitch(private val current: Deferred<String?>) {
 /** A Kotlin object, for mockkObject. */
 object Clock {
   fun now(): Long = 42L
+}
+
+/** Interfaces of an app's over methods whose calls apksim redirects when the receiver is a pool or a class loader. */
+interface Resizable {
+  fun setCorePoolSize(size: Int)
+}
+
+interface Loads {
+  fun loadClass(name: String): Class<*>
+  fun loadClass(name: String, resolve: Boolean): Class<*>
+}
+
+class ResizablePool : ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS, LinkedBlockingQueue()), Resizable
+
+class LoadsClasses : ClassLoader(Loads::class.java.classLoader), Loads {
+  override fun loadClass(name: String, resolve: Boolean): Class<*> = super.loadClass(name, resolve)
+}
+
+class CallsThroughInterfaces {
+  fun resize(pool: Resizable, size: Int) = pool.setCorePoolSize(size)
+  fun load(loader: Loads, name: String): Class<*> = loader.loadClass(name)
+  fun loadResolved(loader: Loads, name: String): Class<*> = loader.loadClass(name, false)
 }
 
 /** A top-level function (a static method of MockkTestKt), for mockkStatic. */
@@ -158,6 +184,19 @@ class MockkTest {
     assertEquals("built", Place(3).name)
     unmockkAll()
     assertEquals("Item 3", Place(3).name)
+  }
+
+  /** A mocked class is verified, all its methods: calls that reach a pool or a class loader through an interface too. */
+  @Test
+  fun aClassWithCallsThroughInterfacesIsSpied() {
+    val calls = spyk(CallsThroughInterfaces())
+    val pool = ResizablePool()
+    calls.resize(pool, 2)
+    assertEquals(2 to 1, pool.corePoolSize to pool.maximumPoolSize)
+    pool.shutdown()
+    assertEquals(String::class.java, calls.load(LoadsClasses(), "java.lang.String"))
+    assertEquals(String::class.java, calls.loadResolved(LoadsClasses(), "java.lang.String"))
+    verify(exactly = 1) { calls.resize(pool, 2) }
   }
 
   /** Any library that calls Byte Buddy's agent installer itself (Mockito's inline mock maker does) gets one too. */

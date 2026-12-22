@@ -85,6 +85,21 @@ public final class Checks {
       out.append("Animate threw ").append(e).append('\n');
     }
     try {
+      expect(out, "a pool's subclass sets its core size, then its maximum", "4/4 1/1", Pools.subclass());
+      expect(out, "setCorePoolSize above the maximum", "5/2 3/2", Pools.base());
+      expect(out, "an app's own setCorePoolSize", "4/2 calls 3", Pools.override());
+      expect(out, "setCorePoolSize through an interface of the app's", "3/2 3", Pools.throughInterface());
+      expect(out, "the sizes ART refuses too", "refused refused 3/2", Pools.refused());
+      expect(out, "a new task runs past the maximum", "ran", Pools.runsPastMaximum());
+    } catch (InterruptedException | RuntimeException | LinkageError e) {
+      out.append("Pools threw ").append(e).append('\n');
+    }
+    try {
+      expect(out, "setCorePoolSize on a pool that reports its own sizes", "3/100", Pools.reportedSizes());
+    } catch (RuntimeException | LinkageError e) {
+      out.append("Pools.reportedSizes threw ").append(e).append('\n');
+    }
+    try {
       java.util.HashMap<Integer, Integer> map = new java.util.HashMap<>();
       expect(out, "putIfAbsent new", 1, Shapes.putIfAbsent(map, 7));
       expect(out, "putIfAbsent present", 2, Shapes.putIfAbsent(map, 7));

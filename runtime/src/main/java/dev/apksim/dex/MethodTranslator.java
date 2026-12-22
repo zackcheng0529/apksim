@@ -3300,6 +3300,16 @@ final class MethodTranslator implements Opcodes {
     if (!resolve && !LOAD_CLASS.equals(m.descriptor())) return null;
     if (opcode == INVOKEINTERFACE) return resolve ? "loadProtected" : "load";
     boolean virtual = opcode == INVOKEVIRTUAL;
+    String c = platformOwner(virtual, ownerName, m);
+    if (c == null || !CLASS_LOADERS.contains(c) && !(virtual && DELEGATE_LAST.equals(c))) return null;
+    return virtual && !resolve ? "load" : virtual || !resolve ? "loadProtected" : "loadInherited";
+  }
+
+  /**
+   * The first class above {@code ownerName}, or it, that is not the app's (the platform's, whose method the call runs
+   * unless a class of the app's overrides it), or null for a super call that runs a method of the app's.
+   */
+  private String platformOwner(boolean virtual, String ownerName, DexFile.MethodRef m) {
     String c = ownerName;
     for (int depth = 0; depth < 32; depth++) {
       Hierarchy.Shape s = shape(c, m);
@@ -3307,8 +3317,43 @@ final class MethodTranslator implements Opcodes {
       if (!virtual && s.declares() || s.superclass() == null) return null;
       c = s.superclass();
     }
-    if (!CLASS_LOADERS.contains(c) && !(virtual && DELEGATE_LAST.equals(c))) return null;
-    return virtual && !resolve ? "load" : virtual || !resolve ? "loadProtected" : "loadInherited";
+    return c;
+  }
+
+  /** ThreadPoolExecutor and the platform's subclass of it, which inherits setCorePoolSize. */
+  private static final Set<String> THREAD_POOLS = Set.of("java/util/concurrent/ThreadPoolExecutor",
+      "java/util/concurrent/ScheduledThreadPoolExecutor");
+
+  /**
+   * ThreadPoolExecutor.setCorePoolSize, on a pool or on an app's subclass of one (Picasso's), or a super call of it: a
+   * size above the pool's maximum, which ART takes and the JDK refuses, is set by {@code dev.apksim.ThreadPools}. Any
+   * other stays the app's own call. An interface's setCorePoolSize is one of these when its receiver turns out to be a
+   * pool, which ThreadPools tests. Returns whether it emitted one.
+   */
+  private boolean corePoolSize(int opcode, String ownerName, DexFile.MethodRef m, boolean itf) {
+    if (!"setCorePoolSize".equals(m.name()) || !"(I)V".equals(m.descriptor())
+        || opcode != INVOKEVIRTUAL && opcode != INVOKESPECIAL && opcode != INVOKEINTERFACE) return false;
+    if (opcode != INVOKEINTERFACE) {
+      String c = platformOwner(opcode == INVOKEVIRTUAL, ownerName, m);
+      if (c == null || !THREAD_POOLS.contains(c)) return false;
+    }
+    String pool = "(Ljava/util/concurrent/ThreadPoolExecutor;I)";
+    Label own = new Label(), done = new Label();
+    mv.visitInsn(DUP2);  // the pool and the size
+    mv.visitMethodInsn(INVOKESTATIC, "dev/apksim/ThreadPools", opcode == INVOKESPECIAL ? "superAboveMaximum" : "aboveMaximum",
+        opcode == INVOKESPECIAL ? pool + "Z" : "(Ljava/lang/Object;I)Z", false);
+    mv.visitJumpInsn(IFEQ, own);
+    if (opcode == INVOKEINTERFACE) {  // or the class does not verify, which it must once a mock library changes it
+      mv.visitInsn(SWAP);
+      mv.visitTypeInsn(CHECKCAST, "java/util/concurrent/ThreadPoolExecutor");
+      mv.visitInsn(SWAP);
+    }
+    mv.visitMethodInsn(INVOKESTATIC, "dev/apksim/ThreadPools", "setCorePoolSize", pool + "V", false);
+    mv.visitJumpInsn(GOTO, done);
+    mv.visitLabel(own);
+    mv.visitMethodInsn(opcode, ownerName, m.name(), m.descriptor(), itf);
+    mv.visitLabel(done);
+    return true;
   }
 
   /** Puts the receiver of a {@code loadClass} call on top of the stack, above the call's own operands. */
@@ -3320,6 +3365,24 @@ final class MethodTranslator implements Opcodes {
     } else {
       mv.visitInsn(SWAP);
       mv.visitInsn(DUP_X1);
+    }
+  }
+
+  /**
+   * Makes the receiver below the operands of a {@code loadClass} call a ClassLoader for the verifier, which knows it by an
+   * interface of the app's. It looks only once a mock library changes the class.
+   */
+  private void castReceiver(boolean resolve) {
+    if (resolve) {
+      mv.visitInsn(DUP2_X1);
+      mv.visitInsn(POP2);
+      mv.visitTypeInsn(CHECKCAST, "java/lang/ClassLoader");
+      mv.visitInsn(DUP_X2);
+      mv.visitInsn(POP);
+    } else {
+      mv.visitInsn(SWAP);
+      mv.visitTypeInsn(CHECKCAST, "java/lang/ClassLoader");
+      mv.visitInsn(SWAP);
     }
   }
 
@@ -3337,6 +3400,7 @@ final class MethodTranslator implements Opcodes {
         copyReceiver(resolve);
         mv.visitTypeInsn(INSTANCEOF, "java/lang/ClassLoader");
         mv.visitJumpInsn(IFEQ, own);
+        castReceiver(resolve);
       }
       mv.visitMethodInsn(INVOKESTATIC, "dev/apksim/JniNames", byJniName, "(Ljava/lang/ClassLoader;" + m.descriptor().substring(1), false);
       mv.visitJumpInsn(GOTO, done);
@@ -3506,6 +3570,7 @@ final class MethodTranslator implements Opcodes {
       mv.visitMethodInsn(INVOKESTATIC, "dev/apksim/KeyStores", "getDefaultType", "()Ljava/lang/String;", false);
       return;
     }
+    if (corePoolSize(opcode, ownerName, m, itf)) return;
     if (opcode == INVOKEVIRTUAL && "javax/crypto/Cipher".equals(ownerName) && "init".equals(m.name())
         && ("(ILjava/security/Key;Ljava/security/spec/AlgorithmParameterSpec;)V".equals(m.descriptor())
             || "(ILjava/security/Key;Ljava/security/spec/AlgorithmParameterSpec;Ljava/security/SecureRandom;)V".equals(m.descriptor()))) {
