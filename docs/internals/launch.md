@@ -239,7 +239,9 @@ A4, 2026-12-13, ~147 MB on `v0.88.0`, ~350 MB before 2026-11-14).
 - The client's answer from the instance is `X` + the exit code, or `R` + a length + state when the app restarted its
   own process (`Standby.relaunch`, host.md "An app's restart"): the client waits for the connection's end (the old
   instance gone, at most 10 s), sets `APKSIM_RESTART` and `APKSIM_T0` and `execv`s the launcher with the launch's own
-  arguments (the ones it keeps for a cold fallback), so the shell still waits for the same PID. `-Dapksim.relaunch`
+  arguments (the ones it keeps for a cold fallback), so the shell still waits for the same PID. Sockets sent with the
+  `R` (adb's, `Updates`) stay open in the client, which adds `;fds=N:N` to the state; the launcher's next client hands them
+  to a standby after stdin, stdout and stderr (`nativeHanded`), and a cold JVM inherits them. `-Dapksim.relaunch`
   and `-Dapksim.restart` are on the warm list. macOS's bash 3.2 refuses a regex repeat count above 255, hence the
   launcher's `+` and a length test for `APKSIM_RESTART`.
 - An instance from a standby has the standby's environment and PID, not the launcher's: `scripts/ctl.py` reads the

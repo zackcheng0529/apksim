@@ -65,7 +65,8 @@ public final class Main {
     boolean downloadNetrc = Boolean.parseBoolean(System.clearProperty("apksim.downloadNetrc"));
     launchArgs = args;
     String targetArg = args[0];
-    boolean isUrl = ApkDownloader.isUrl(targetArg);
+    Path update = Updates.take();  // the build `adb install` put in place of the launch's, in a restarted instance
+    boolean isUrl = update == null && ApkDownloader.isUrl(targetArg);
     java.util.concurrent.CompletableFuture<ApkDownloader.Result> downloadFuture = null;
     if (isUrl) {
       if (BeamSandbox.ON) {
@@ -122,7 +123,7 @@ public final class Main {
     }
     Path apkCacheRoot = BeamSandbox.ON ? BeamSandbox.apkCacheRoot() : Path.of(System.getProperty("apksim.cacheRoot"));
     // The APK's cache entry (a content key, locks, ~2 ms) while the ports and the window open.
-    ApkCache.Taking taking = isUrl ? null : ApkCache.start(apkCacheRoot, Path.of(targetArg).toAbsolutePath());
+    ApkCache.Taking taking = isUrl ? null : ApkCache.start(apkCacheRoot, update != null ? update : Path.of(targetArg).toAbsolutePath());
     String control = System.getProperty("apksim.control");
     if (control != null) {
       String tokenFile = System.getProperty("apksim.controlTokenFile");
@@ -157,7 +158,7 @@ public final class Main {
     // A test run is headless (tests run on a simulated clock, see Instrument); `--window` only adds a viewer (below).
     if (testApk != null) System.setProperty("apksim.headless", "true");
     System.setProperty("apksim.qualifiers", device.qualifiers());
-    String displayName = isUrl ? ApkDownloader.fileNameFromUrl(targetArg) : Path.of(targetArg).getFileName().toString();
+    String displayName = ApkDownloader.isUrl(targetArg) ? ApkDownloader.fileNameFromUrl(targetArg) : Path.of(targetArg).getFileName().toString();
     System.setProperty("apksim.windowTitle", displayName);
     SimWindow.open(device.widthPx(), device.heightPx(), device.density(),
         displayName + " - " + device.name() + " " + device.widthDp() + "\u00d7" + device.heightDp() + " dp");
@@ -206,7 +207,7 @@ public final class Main {
         if (apk == null) return;
         taking = ApkCache.start(apkCacheRoot, apk);
       } else {
-        apk = Path.of(targetArg).toAbsolutePath();
+        apk = update != null ? update : Path.of(targetArg).toAbsolutePath();
       }
       classesHolder[0] = prepareApk(apk, taking);
       if (classesHolder[0] == null) return;

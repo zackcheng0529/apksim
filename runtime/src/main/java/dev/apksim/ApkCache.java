@@ -234,6 +234,7 @@ public final class ApkCache {
       touch(swept);
     }
     evict(root, current);
+    Updates.sweep();
   }
 
   /** CRCs of the central directory and the file's length; for a file it cannot read as a ZIP, of its length and mtime. */

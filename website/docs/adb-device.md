@@ -22,7 +22,7 @@ tools work against it.
 - **Input and screen:** `input tap|swipe|text|keyevent`, `screencap`, `screenrecord --time-limit N FILE` (to `/sdcard`), `perfetto [-t DURATION] [-c CONFIG [--txt]] [-o FILE|-] [--samples [MS]]` (writes `.perfetto-trace` to `/data/misc/perfetto-traces/`, `/data/local/tmp/`, or stdout `-`), `atrace` (`--async_start`, `--async_stop`, `-t`, `-o`), `uiautomator dump` (the stock XML, Compose
     nodes and test tags included).
 - **App control:** `am start` (including deep links), `am broadcast` (with its result), `am instrument` of an instrumentation that targets its own package, `monkey`.
-- **Packages and settings:** `pm list packages|features|instrumentation`, `pm path|grant|revoke`, `pm install` and `adb install` of an instrumentation-only APK, `adb install-multiple` of the set an instance was launched from (`apksim app.apks`: a no-op, as for the same APK again; with `-g` the app's runtime permissions are granted), `wm size|density`, `settings get|put`, `cmd uimode night`, `getprop`.
+- **Packages and settings:** `pm list packages|features|instrumentation`, `pm path|grant|revoke`, `pm install` and `adb install` of another build of the running app (below) or of an instrumentation-only APK (with `-g` the app's runtime permissions are granted), `wm size|density`, `settings get|put`, `cmd uimode night`, `getprop`.
 - **Bluetooth:** `svc bluetooth enable|disable`, `cmd bluetooth_manager enable|disable|wait-for-state:STATE_ON`, `settings put global bluetooth_on 0|1`, `dumpsys bluetooth_manager`; the app gets `ACTION_STATE_CHANGED` as on a device.
 - **`dumpsys`:** `activity activities|top` (the stack's `ActivityRecord`s and their states, `mResumedActivity`), `window windows` (`Window #N` with `mFrame`, `mCurrentFocus`), `package PKG` (version, SDK levels, permissions and whether they are granted), `alarm`, `jobscheduler` (what the app scheduled) and `notification` (`NotificationRecord`s with their titles and texts), in the layout a device prints, so scripts that grep a device's dump work here. Only what the simulator holds is in them; `dumpsys -l` lists the services.
 - **Files:** `ls/cat/rm/mkdir`, `run-as`, and `adb push/pull` of the app's data folder, `/sdcard` and `/data/local/tmp`. `/sdcard` and what `settings put` sets are kept with the app's data slot across launches, as a device keeps them across app restarts. MediaStore lists a pushed image, video or sound to an app that [may read other apps' media](devices-and-launch-options.md).
@@ -53,7 +53,15 @@ battery). The ports are on loopback only, whatever `--control-bind` says. `scrip
 Tools that run an on-device server, such as the Android CLI's `android layout`, `input` and `screen capture`, work too.
 `scripts/adb-check.py` checks all of this.
 
-**Not supported:** other apps alongside the running one, installing a new build or new splits into a running instance (relaunch with them), `am force-stop`, `jdwp` (use `--debug`), and
+**Installing a new build:** `adb install -r app.apk` (or `install-multiple` for splits, `pm install`, Gradle's
+`installDebug`, an Expo or Android Studio run) of another build of the app the instance runs restarts it with that build, as an update on a
+device does: the same launch options, the app's data and granted permissions kept, the same adb serial. `Success` means the
+new build is in place and starting. If it crashes as it starts, the instance ends as after any crash: launch it again. The same build again is a no-op. As on a device, a build signed with another key and a downgrade (without `-d`) are
+refused. The file you launched is not changed: apksim runs a copy of the new build for as long as the instance lives, so
+launching the old file again runs the old build. `--no-relaunch-on-exit`, test runs, and `apksim serve` and `beam` sessions keep the build
+they started with.
+
+**Not supported:** other apps alongside the running one, `am force-stop`, `jdwp` (use `--debug`), and
 interactive shell v2 or separate stderr.
 
 ## In Android Studio's Device Manager
@@ -81,8 +89,8 @@ What does not work, or works differently:
 
 - **Running Devices:** the device is not shown in Studio's Running Devices window, which needs the emulator's own
   gRPC service; use apksim's own window.
-- **Run with another build:** Studio's Run installs only the APK the AVD was set up with. For a new build, run
-  `apksim avd install --name NAME new.apk` and restart the AVD. Debug (jdwp) and Apply Changes are not supported
+- **Run with another build:** the running device takes the new build, but the next Start opens the APK the AVD was set
+  up with. To change that one, run `apksim avd install --name NAME new.apk`. Debug (jdwp) and Apply Changes are not supported
   (see above; use `--debug`).
 - **Wipe Data** erases the app's data at the next Start, as `apksim --fresh app.apk` does. Two AVDs of the same app
   share its data. **Cold Boot and

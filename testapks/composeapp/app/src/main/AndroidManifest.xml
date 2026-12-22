@@ -633,6 +633,12 @@
         <service android:name=".ReceivingService" android:exported="false" />
         <service android:name=".StaticHandlerService" android:exported="false" />
         <receiver android:name=".ReminderReceiver" android:exported="false" />
+        <!-- Logs that the app was updated (scripts/adb-check.py). -->
+        <receiver android:name=".UpdatedReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
         <!-- apksim://slot: a Settings value and a /sdcard file that the next launch of the data slot must see (issues 82, 84). -->
         <activity android:name=".SlotStateActivity" android:exported="true">
             <intent-filter>

@@ -259,18 +259,18 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `java` with its own input arguments (RuntimeMXBean), class path and `Main.launchArgs`, plus `-Dapksim.restart=STATE`
   (`nativeExec` in standby.c sets FD_CLOEXEC on every descriptor from 3 up, clears the signal mask and sets APKSIM_T0,
   so Timing counts from the restart). No shutdown hooks run on either path: what they would save is flushed first
-  (`SlotDevice`, `ClassCache`, `Net`). STATE is `slot=NAME;control=PORT;at=X:Y;shown=1;float=on|off;times=T1:T2` (the launcher passes
+  (`SlotDevice`, `ClassCache`, `Net`). STATE is `slot=NAME;control=PORT;at=X:Y;shown=1;float=on|off;adb=PORT;times=T1:T2`, with `update=ID` ahead of it once `adb install` put another build in place and `fds=N:N` after it for the adb sockets handed over (adb.md) (the launcher passes
   `APKSIM_RESTART` on only if it is made of `[a-z0-9=;:.-]`): `Storage.dataDir` takes exactly that slot (waiting up to
   10 s for its lock, and refusing one outside the launch's `--data-slots` name), `Host` skips `--fresh`, `SlotDevice`
   the `--sdcard-file` and `--setting` seeds (not `--data-file`, written again), `LaunchBroadcasts` its broadcasts, `AppInfo` `--activity`, `Main` binds the
-  kept control port for `--control auto` (any port if it was taken meanwhile) and `SimWindow` opens at the old content
+  kept control port for `--control auto` and adb port for `--adb auto` and `emulator` (any port if it was taken meanwhile) and `SimWindow` opens at the old content
   origin (`nativeRestartPlacement` and `nativeSetOpenOrigin`, subject to screen limits. Only a visible canvas
   window sets `shown=1` and comes back in the background without activation). More than `Restarts.MAX` (3)
   restarts within 60 s, `apksim replay`, `--network record` and first-frame launches are not launched again. Checked:
   `scripts/restart-check.py` (cold and warm on the Mac: same port, PID kept cold and new warm, slot and a file kept
   under `--fresh`, the guard, the opt-out; a windowed launch by hand: `at=512:65` carried over two restarts) and
   ci-smoke's `restart-once`. Not done: the started intent is only named (the launcher intent is what starts); control
-  state set after the launch is not replayed; the flight recorder starts empty; an `--adb auto` port changes; crawl.py
+  state set after the launch is not replayed; the flight recorder starts empty; crawl.py
   and fleet.py treat the relaunched app as the same instance without knowing it restarted.
 
 ## Rules

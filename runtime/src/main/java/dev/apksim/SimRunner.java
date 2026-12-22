@@ -346,6 +346,7 @@ public class SimRunner extends RobolectricTestRunner {
       ShadowSimProcess.starting(manifest);
       Device.configured = false;
       DeviceSettings.seed();
+      AdbServer.loaded();  // `adb install` of this build over another one: its answer, before the app's own code
       try {
         super.setUpApplicationState(testName, withRunnerApplication(config), manifest);
       } catch (Throwable crash) {

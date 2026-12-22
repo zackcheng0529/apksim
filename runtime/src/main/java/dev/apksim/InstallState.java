@@ -321,6 +321,7 @@ final class InstallState {
       var runtime = granted(app, true);
       runtime.removeAll(granted(app, false));
       for (String change : changes.split(",")) {
+        if (change.equals("+*")) permissions.addAll(runtime);  // an update's `adb install -g` (Updates)
         if (change.length() < 2 || !runtime.contains(change.substring(1))) continue;
         if (change.startsWith("+")) permissions.add(change.substring(1));
         else if (change.startsWith("-")) permissions.remove(change.substring(1));

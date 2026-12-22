@@ -242,7 +242,8 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
     PackageInfo info = ((ShadowSimPackageManager) org.robolectric.shadow.api.Shadow.extract(app.getPackageManager()))
         .getInternalMutablePackageInfo(app.getPackageName());
     if (info == null) return;
-    if (info.firstInstallTime == 0) info.firstInstallTime = millis;
+    // An app updated by `adb install` keeps the time it was first installed (Updates).
+    if (info.firstInstallTime == 0) info.firstInstallTime = Long.getLong("apksim.firstInstallTime", millis);
     if (info.lastUpdateTime == 0) info.lastUpdateTime = millis;
   }
 

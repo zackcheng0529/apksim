@@ -306,9 +306,10 @@ final class Standby {
    * The app restarted its process (Restarts): this instance ends and the launch runs again, as a new process. From a
    * standby, the launcher's client is told and runs the launcher again once this process has gone; a cold launch is
    * the process its shell waits for, so it becomes the new JVM itself (the same command line, with {@code state} as
-   * {@code -Dapksim.restart}). Returns only when that failed, with why.
+   * {@code -Dapksim.restart}). [sockets] stay open for the next instance, which finds them in {@link #handedSockets}.
+   * Returns only when that failed, with why.
    */
-  static String relaunch(String state) {
+  static String relaunch(String state, int[] sockets) {
     runHaltHooks();
     ProfileRecorder.flush();
     try {
@@ -327,7 +328,7 @@ final class Standby {
       if (adopted) {
         spawnNext();
         exiting = true;
-        if (!nativeSendRestart(state.getBytes(StandardCharsets.UTF_8))) {
+        if (!nativeSendRestart(state.getBytes(StandardCharsets.UTF_8), sockets)) {
           exiting = false;
           return "the launcher's client did not take it";
         }
@@ -337,19 +338,68 @@ final class Standby {
       if (main == null) return "the launch's arguments are not known";
       List<String> cmd = new ArrayList<>();
       cmd.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
+      // The startup cache of the launch's own APK (ApkAot) holds that build's classes, first on the class path: not for a
+      // build `adb install` put in place, which starts with the runtime's (the launcher leaves it out too).
+      boolean update = state.startsWith("update=") || state.contains(";update=");
+      Path cache = Path.of(System.getProperty("apksim.cacheRoot"));
+      String own = "-XX:AOTCache=" + cache.resolve("cds");
       for (String a : java.lang.management.ManagementFactory.getRuntimeMXBean().getInputArguments()) {
         // Not the state of a restart before this one, nor the --header file Main read and deleted (the APK is cached).
-        if (!a.startsWith("-Dapksim.restart=") && !a.startsWith("-Dapksim.downloadHeaders=")) cmd.add(a);
+        if (!a.startsWith("-Dapksim.restart=") && !a.startsWith("-Dapksim.downloadHeaders=")
+            && !(update && a.startsWith("-Dapksim.apkAot="))) {
+          cmd.add(update && a.startsWith(own) ? "-XX:AOTCache=" + cache.resolveSibling("app.aot") : a);
+        }
       }
+      for (int i = 0; i < sockets.length; i++) state += (i == 0 ? ";fds=" : ":") + sockets[i];
       cmd.add("-Dapksim.restart=" + state);
       cmd.add("-cp");
-      cmd.add(System.getProperty("java.class.path"));
+      String cp = System.getProperty("java.class.path");
+      cmd.add(!update ? cp : java.util.Arrays.stream(cp.split(java.io.File.pathSeparator))
+          .filter(e -> !e.startsWith(cache.resolve("cds").toString())).collect(java.util.stream.Collectors.joining(java.io.File.pathSeparator)));
       cmd.add(Main.class.getName());
       cmd.addAll(List.of(main));
-      int errno = nativeExec(cmd.toArray(new String[0]));
+      int errno = nativeExec(cmd.toArray(new String[0]), sockets);
       return "exec " + cmd.get(0) + ": errno " + errno;
     } catch (Throwable t) {
       return t.toString();
+    }
+  }
+
+  /** The sockets the instance before this one left open for it ({@link #relaunch}), in its order; this process's to close. */
+  static int[] handedSockets() {
+    if (adopted) return nativeHanded();
+    String fds = Restarts.handed("fds");
+    return fds == null || !fds.matches("[0-9]{1,5}(:[0-9]{1,5}){0,7}") ? new int[0]
+        : java.util.Arrays.stream(fds.split(":")).mapToInt(Integer::parseInt).toArray();
+  }
+
+  /**
+   * A java.net socket on the connection [fd]: one connected to nothing much, whose descriptor becomes that one's. [fd]
+   * is closed either way.
+   */
+  static java.net.Socket takeSocket(int fd) throws java.io.IOException {
+    System.load(HostOs.runtimeLib("libstandby").toString());
+    java.net.InetAddress lo = java.net.InetAddress.getLoopbackAddress();
+    boolean taken = false;
+    java.net.Socket s = new java.net.Socket(java.net.Proxy.NO_PROXY);
+    try (java.net.ServerSocket other = new java.net.ServerSocket(0, 1, lo)) {
+      s.connect(other.getLocalSocketAddress());
+      taken = nativeTakeSocket(fd, Descriptors.number(Descriptors.of(s)));
+      if (!taken) throw new java.io.IOException("descriptor " + fd + " is no open connection");
+      return s;
+    } finally {
+      if (!taken) {
+        s.close();
+        closeHanded(fd);
+      }
+    }
+  }
+
+  static void closeHanded(int fd) {
+    try {
+      Descriptors.close(Descriptors.owning(fd));
+    } catch (java.io.IOException e) {
+      // Closed all the same, as close(2) does.
     }
   }
 
@@ -524,7 +574,11 @@ final class Standby {
 
   private static native boolean nativeChdir(String dir);
 
-  private static native boolean nativeSendRestart(byte[] state);
+  private static native boolean nativeSendRestart(byte[] state, int[] sockets);
 
-  private static native int nativeExec(String[] argv);
+  private static native int nativeExec(String[] argv, int[] sockets);
+
+  private static native int[] nativeHanded();
+
+  private static native boolean nativeTakeSocket(int fd, int onto);
 }

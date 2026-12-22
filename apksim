@@ -1048,7 +1048,11 @@ if [[ -z "${STANDBY_SOCK:-}" ]]; then
   if [[ -n "${NO_RELAUNCH:-}" ]]; then EXTRA+=("-Dapksim.relaunch=off")
   elif [[ "${APKSIM_RELAUNCH:-}" == session ]]; then EXTRA+=("-Dapksim.relaunch=session"); fi
   RESTART_RE='^[a-z0-9=;:.-]+$'  # (no {1,400}: macOS's bash takes a repeat count up to 255)
-  if [[ "${APKSIM_RESTART:-}" =~ $RESTART_RE && ${#APKSIM_RESTART} -le 400 ]]; then EXTRA+=("-Dapksim.restart=$APKSIM_RESTART"); fi
+  if [[ "${APKSIM_RESTART:-}" =~ $RESTART_RE && ${#APKSIM_RESTART} -le 400 ]]; then
+    EXTRA+=("-Dapksim.restart=$APKSIM_RESTART")
+    # `adb install` put another build in place (Updates.java): not with the startup cache of the launch's own APK.
+    if [[ "$APKSIM_RESTART" == *update=* ]]; then APK_AOT_OFF=1; fi
+  fi
 fi
 [[ -n "${RECORD_MODE:-}" && -z "${RECORD_DIR:-}" ]] && { echo "--record needs --record-dir DIR" >&2; exit 2; }
 if [[ -n "${AVD_NAME:-}" ]]; then

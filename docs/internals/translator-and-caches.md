@@ -547,13 +547,13 @@ with several APKs.
 - **Libraries.** `ElfLoader` extracts `lib/<abi>/` from the base and then each split into the entry's `lib/`.
 - **adb.** `pm path` lists the base and each split. `adb install-multiple` (`pm install-create/-write/-commit` with
   several APKs, or `pm install-multiple`) of the running app succeeds when every APK is the one it runs (a split for
-  another ABI included); another build, a split it was not launched with, or splits of another app are refused with
-  the reason (adb.md).
+  another ABI included); another build of it, or another set of its splits, restarts the instance with that one, and splits
+  of another app are refused with the reason (adb.md).
 - Checked: `testapks/split-fixture` (`scripts/split-fixture-check.sh`): `.apks`, the same with a `toc.pb` of four
   variants (standalone at 21, the base alone at 26, the set at 29, another at 40), `.xapk`, `.apkm` and a folder each
   reach their first frame with `greeting=Hallo density=xhdpi native=42 feature=feature-ok` and four split names, warm
-  and cold; the base alone ends with exit 10; `adb install-multiple` of the running set gives Success, of a changed
-  split a Failure. The test app's debug bundle split by bundletool 1.18.1 (`build-apks`, 93 APKs, two variants): 82
+  and cold; the base alone ends with exit 10; `adb install-multiple` of the running set gives Success, a changed split
+  runs after a restart, and `-p` of one split keeps the others. The test app's debug bundle split by bundletool 1.18.1 (`build-apks`, 93 APKs, two variants): 82
   splits chosen, three ABIs left out, first frame and a `locale de-DE` change. Before this an archive was read as an
   APK and failed (no `AndroidManifest.xml`).
 - Not done: components a feature split's own manifest declares (AGP merges a dynamic feature's into the base's, so

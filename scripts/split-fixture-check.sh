@@ -5,7 +5,7 @@
 # base.apk and split_*.apk with an info.json) and a folder of APKs, and each is launched headless, --locale de-DE on
 # the phone (xhdpi), to its first frame: a split not seen fails the fixture (exit 10). The base APK alone must fail,
 # so the check cannot pass without the splits. With adb on the PATH (not in the image), `adb install-multiple` of the
-# running set succeeds and of another build is refused. docs/internals/translator-and-caches.md "Split APKs".
+# running set succeeds and another build of it replaces it. docs/internals/translator-and-caches.md "Split APKs".
 #   scripts/split-fixture-check.sh                     the Mac (a built checkout)
 #   APKSIM="docker run ... -v DIR:/work IMAGE" OUTDIR=DIR scripts/split-fixture-check.sh   the Linux image
 set -euo pipefail
@@ -103,7 +103,7 @@ else
 fi
 if [[ -z "${APKSIM:-}" ]] && command -v adb > /dev/null; then
   port=$((7700 + RANDOM % 200)); ctl=$((port + 200))
-  "$ROOT/apksim" --headless --locale de-DE --adb "$port" --control "$ctl" "$OUT/split-fixture.apks" > "$OUT/adb.log" 2>&1 &
+  "$ROOT/apksim" --headless --locale de-DE --adb "$port" --control "$ctl" "$OUT/split-dir" > "$OUT/adb.log" 2>&1 &
   pid=$!
   up=""
   for _ in $(seq 1 60); do
@@ -117,16 +117,32 @@ if [[ -z "${APKSIM:-}" ]] && command -v adb > /dev/null; then
     U="$OUT/split-unpacked"
     same="$(adb -s "localhost:$port" install-multiple "$U/base-master.apk" "$U/base-de.apk" "$U/base-xhdpi.apk" "$U/base-arm64_v8a.apk" "$U/base-x86_64.apk" "$U/feature-master.apk" 2>&1 || true)"
     paths="$(adb -s "localhost:$port" shell pm path dev.apksim.splitfixture 2>&1 | tr -d '\r' | wc -l | tr -d ' ')"
-    # Another build: the German split changed.
-    cp "$U/base-de.apk" "$OUT/other-de.apk"; printf 'x' >> "$OUT/other-de.apk"
-    other="$(adb -s "localhost:$port" install-multiple "$U/base-master.apk" "$OUT/other-de.apk" 2>&1 || true)"
+    # A build tool writes the next base over the one this instance was launched from: a split alone does not install it.
+    cp "$OUT/split-dir/base.apk" "$OUT/next.apk"
+    python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1], "a").writestr("next", "1")' "$OUT/next.apk"
+    mv "$OUT/next.apk" "$OUT/split-dir/base.apk"
+    cp "$U/base-de.apk" "$OUT/next-de.apk"
+    python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1], "a").writestr("next", "1")' "$OUT/next-de.apk"
+    stale="$(adb -s "localhost:$port" install-multiple -p dev.apksim.splitfixture "$OUT/next-de.apk" 2>&1 || true)"
+    # Another build: the German split changed. The instance restarts with it (issue 1143).
+    cp "$U/base-de.apk" "$OUT/other-de.apk"
+    python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1], "a").writestr("other", "1")' "$OUT/other-de.apk"
+    other="$(adb -s "localhost:$port" install-multiple "$U/base-master.apk" "$OUT/other-de.apk" "$U/base-xhdpi.apk" "$U/base-arm64_v8a.apk" "$U/base-x86_64.apk" "$U/feature-master.apk" 2>&1 || true)"
+    after="$(adb -s "localhost:$port" shell pm path dev.apksim.splitfixture 2>&1 | tr -d '\r')"
+    # And one split alone, added to the installed set (-p).
+    added="$(adb -s "localhost:$port" install-multiple -p dev.apksim.splitfixture "$U/base-de.apk" 2>&1 || true)"
+    now="$(adb -s "localhost:$port" shell pm path dev.apksim.splitfixture 2>&1 | tr -d '\r')"
     adb disconnect "localhost:$port" > /dev/null || true
     if [[ "$same" == *Success* ]]; then echo "ok   adb install-multiple of the running set: Success"
     else echo "FAIL adb install-multiple of the running set: $same"; fail=1; fi
     if [[ "$paths" -ge 2 ]]; then echo "ok   pm path lists the base and its splits ($paths lines)"
     else echo "FAIL pm path listed $paths line(s)"; fail=1; fi
-    if [[ "$other" == *Failure* ]]; then echo "ok   adb install-multiple of another build is refused: ${other##*Failure }"
-    else echo "FAIL adb install-multiple of another build: $other"; fail=1; fi
+    if [[ "$stale" == *"base.apk, which"*"has changed since"* ]]; then echo "ok   adb install-multiple -p over a base that was rebuilt is refused"
+    else echo "FAIL adb install-multiple -p over a base that was rebuilt: $stale"; fail=1; fi
+    if [[ "$other" == *Success* && "$after" == */updates/* && "$(wc -l <<< "$after" | tr -d ' ')" == "$paths" ]]; then echo "ok   adb install-multiple of another build restarts with it"
+    else echo "FAIL adb install-multiple of another build: $other; pm path $after"; fail=1; fi
+    if [[ "$added" == *Success* && "$now" != "$after" && "$(wc -l <<< "$now" | tr -d ' ')" == "$paths" ]]; then echo "ok   adb install-multiple -p of one split keeps the others"
+    else echo "FAIL adb install-multiple -p of one split: $added; pm path $now"; fail=1; fi
   fi
   python3 "$ROOT/scripts/drive.py" "$ctl" quit > /dev/null 2>&1 || true
   wait "$pid" 2>/dev/null || true

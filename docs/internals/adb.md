@@ -102,12 +102,48 @@ Robolectric's test environment. The server runs in the app's process, so a crash
 A launch from a set of splits (`apksim app.apks`, translator-and-caches.md "Split APKs") is one package with several
 APKs: `pm path` lists the base and each split, and `adb install-multiple` (adb's `pm install-create/-write/-commit`
 with several APKs, or `pm install-multiple` of device paths) of the running app answers Success when every APK is the
-one it runs (a split for another ABI, which the launch left out, included), and refuses another build, a split it was
-not launched with, or another app's splits, with the reason (`Packages.installSplits`; `split-fixture-check.sh`).
-Not supported: other apps beside the running one, installing a new build or new splits into a running instance
-(relaunch with them), an instrumentation with splits, `am force-stop`
+one it runs (a split for another ABI, which the launch left out, included), restarts with another build or another set of
+its splits (below; with `-p PKG` the given splits replace or join the installed ones), and refuses another app's splits
+with the reason (`Packages.install`; `split-fixture-check.sh`).
+Not supported: other apps beside the running one, an instrumentation with splits, `am force-stop`
 (it is this process; `adb shell apksim quit`), `jdwp`, interactive shell_v2 and separate stderr and
 logcat's `--proto`. Bound to loopback, or to the `--control-bind` address (containers). The adb server only discovers emulator ports at its own start, so use `adb connect`, not port 5555, or `--adb emulator`, which tells the server (below).
+
+**Installing another build of the running app** (`adb install -r`, its streamed form, `install-multiple`, `pm install`,
+`cmd package install`, an install session; issue 1143; `Updates`). A device stops the app, puts the new APKs in place and
+keeps its data. Here the instance is the device too, so it restarts as for an app's own restart (host.md "An app's
+restart") with `update=ID` in the state, and `Main` runs `cache/updates/ID/` (`base.apk`, or `app/` for a set) in place of the
+launch's target. The launched file is never written, and a new launch of it runs it again. A build is another one by its content key
+(ApkCache's) against the running one's, which is read at launch: Gradle overwrites the launched file before it installs, and
+comparing the files answered Success with the old build still running. The same content signed with another key is
+another build too, though its key can be the same.
+- Refused as AOSP's PackageManagerService words it: `INSTALL_FAILED_UPDATE_INCOMPATIBLE` (other signing certificates; the
+  new build's signature is verified by `ApkSigners`, a rotated v3 key counts as another), `INSTALL_FAILED_VERSION_DOWNGRADE` (unless `-d`, which a
+  debuggable device image allows for any app), `INSTALL_PARSE_FAILED_NO_CERTIFICATES` (an unsigned build over a signed one, or a signature
+  that does not verify), `INSTALL_FAILED_ALREADY_EXISTS` (`-R`), a session with no base and no `-p`, splits whose version or signer differs. Splits alone (`-p`) are also refused when a file the
+  instance was launched from and would keep has changed since (its key): that build was never installed.
+  An unsigned build updates an unsigned one, since apksim runs those. Refused for apksim's own reasons, with the reason: a test run, a serve
+  or beam session, `--no-relaunch-on-exit`, a replay, a network or profile recording, a `--screenshot` launch, a shell that is not adb's,
+  and a build with no launcher activity.
+- Kept: the data slot, runtime permissions (`-g` grants all), `firstInstallTime`, the instrumentations installed beside
+  the app, `/data/local/tmp` (moved to `ID/tmp` before the old process ends: a booting standby sweeps a dead one's scratch folder), the ports. The app gets `MY_PACKAGE_REPLACED` before its first activity. `--data-file` is not written again.
+- The adb connections go on in the new process (`AdbServer.handOver`, `adopt`), so the serial never goes offline and
+  the install's own stream gets its answer, `Success`, from the new instance once the build is loaded, just before the app's own code
+  (`AdbServer.loaded`): a build that crashes as it starts is installed, as on a device, but the crash ends the instance, as any does.
+  The rest of the command line runs there once the framework is up. A following `logcat` starts again with the new process's log (and adds to the
+  file it writes to, if any), a shell at its prompt goes on;
+  other streams get 1 s to end, then a CLSE (forwards, an `am instrument`). The connection stops between packets, its socket is duplicated and the
+  duplicate passed on: kept open through `execv` for a cold launch, by SCM_RIGHTS through the launcher's client for a warm
+  one (launch.md). java.net must wait for data in poll(), hence the read timeout: on macOS a socket whose descriptor is
+  closed under a blocked read() fails every later wait with EBADF, through a duplicate too (XNU's SS_DRAINING).
+  When the restart fails (the JDK is gone, say), the connections go on in this process on their duplicates (`AdbServer.resume`) and the
+  client gets the `Failure`. A connection that cannot go on in the next process (reset meanwhile) is closed there, and the others go on.
+- `ID/handover` holds what the state string cannot (permissions, stream positions) and is read once. The folder is
+  locked while in use, deleted when its instance ends or is updated again, and swept (over 10 minutes old and unlocked) by the next install or cache sweep.
+- The next instance has no per-APK startup cache (`APK_AOT_OFF`; the cached classes are the old build's).
+- Checked: `scripts/adb-check.py --update APK UISERVER_APK [SERIAL]` (a running instance, in CI's image too; without SERIAL cold, warm and
+  `--adb emulator` launches of its own, the refusals, a build that crashes as it starts, a restart that fails), `split-fixture-check.sh`. Not done: `testOnly`, `minSdkVersion` and missing-ABI checks, key rotation,
+  apps other than the running one, `adb install` in serve and beam sessions.
 
 ## Code notes
 - `AdbServer`, `AdbShell`, `AdbLog`, `UiDump`: the adb device (`--adb PORT`, see "adb device").
@@ -229,7 +265,7 @@ front of Studio (`applyWindowMode` also calls `orderFrontRegardless`: macOS may 
 then came up behind Studio's) and the row shows Virtual, running, with Stop; a click on Stop ends the instance (`exit 0:
 adb emu kill`). Not done: the Running Devices window (needs the
 emulator's gRPC `EmulatorController`; the instance shows in apksim's window), Run of another build than the
-registered APK (refused as for any instance; relaunch-on-install is a follow-up), a Wipe Data click (its code is run,
+registered APK keeping it for the next Start (the running device takes it, above; a later Start boots the registered APK), a Wipe Data click (its code is run,
 not its button), cold boot and snapshots (no effect on app data), `-netspeed`/`-netdelay`/`-port`, `apksim os` or several APKs per AVD, and whether Studio's
 Edit wizard keeps `emulatorBinary` (`avd status` says when it is gone; `install` again repairs).
 

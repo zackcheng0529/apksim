@@ -70,10 +70,21 @@ final class AdbServer {
 
   static void start(int requested) throws IOException {
     String bind = System.getProperty("apksim.controlBind");
-    ServerSocket server = LoopbackPorts.listen(requested, bind == null ? InetAddress.getLoopbackAddress() : InetAddress.getByName(bind));
+    InetAddress on = bind == null ? InetAddress.getLoopbackAddress() : InetAddress.getByName(bind);
+    ServerSocket server = null;
+    int kept = requested == 0 ? Restarts.adbPort() : 0;  // --adb auto: a restarted instance keeps its serial
+    if (kept > 0) {
+      try {
+        server = LoopbackPorts.listen(kept, on);
+      } catch (IOException e) {
+        // Taken meanwhile: any other.
+      }
+    }
+    if (server == null) server = LoopbackPorts.listen(requested, on);
     port = server.getLocalPort();
     Files.writeString(Path.of(System.getProperty("java.io.tmpdir"), "adb.port"), String.valueOf(port));
     System.err.println("[apksim] adb device on localhost:" + port + " (adb connect localhost:" + port + ")");
+    Updates.adopt();
     serve(server);
   }
 
@@ -89,7 +100,10 @@ final class AdbServer {
     }
     ServerSocket console = null;
     ServerSocket server = null;
-    for (int n = 5554; n <= 5584 && server == null; n += 2) {
+    int kept = Restarts.adbPort() - 1;  // a restarted instance stays the emulator-N it was
+    for (int i = 0; i <= 16 && server == null; i++) {
+      int n = i == 0 ? kept : 5552 + 2 * i;
+      if (n < 5554 || n > 5584) continue;
       try {
         console = new ServerSocket(n, 8, lo);
         server = new ServerSocket(n + 1, 8, lo);
@@ -103,8 +117,9 @@ final class AdbServer {
     int n = console.getLocalPort();
     Files.writeString(Path.of(System.getProperty("java.io.tmpdir"), "adb.port"), String.valueOf(port));
     EmulatorConsole.serve(console);
+    boolean adopted = Updates.adopt();
     serve(server);
-    boolean told = EmulatorConsole.announce(port);
+    boolean told = adopted || EmulatorConsole.announce(port);
     System.err.println("[apksim] adb device on localhost:" + port + " (emulator-" + n + ": adb -s emulator-" + n
         + " shell|emu ...; console on localhost:" + n
         + (told ? "" : "; no adb server running: one started later lists it by itself") + ")");
@@ -117,9 +132,7 @@ final class AdbServer {
         try {
           Socket s = server.accept();
           s.setTcpNoDelay(true);
-          Thread c = new Thread(new Connection(s), "apksim-adb-transport");
-          c.setDaemon(true);
-          c.start();
+          new Connection(s).start();
         } catch (IOException e) {
           // Keep accepting.
         }
@@ -129,20 +142,257 @@ final class AdbServer {
     t.start();
   }
 
+  // ---------------------------------------------------------------- an update's restart (Updates, issue 1143)
+
+  private static final java.util.Set<Connection> CONNECTIONS = ConcurrentHashMap.newKeySet();
+  /** How many connections an instance hands on (HAND_MAX in native/standby.c). */
+  private static final int HAND_MAX = 8;
+
+  /**
+   * Where a stream's command line is, for the next instance to go on with: the command at [index] of [line] (null for a
+   * shell waiting at its prompt; empty at the line's end), after printing [answer] (what the install before it still owes,
+   * or null when it was no install).
+   */
+  record At(String line, int index, String cwd, String answer) {}
+
+  /** The connections {@link #handOver} stopped, and a duplicate of each one's socket. */
+  static final class Handed {
+    private final java.util.List<Connection> connections = new java.util.ArrayList<>();
+    int[] sockets;
+  }
+
+  /** The installs this instance still owes the last one's clients an answer, or null: {@link #loaded}. */
+  private static volatile java.util.concurrent.CountDownLatch owed;
+  private static final java.util.concurrent.CountDownLatch LOADED = new java.util.concurrent.CountDownLatch(1);
+
+  /**
+   * The app is loaded and its own code is next: the install that put this build in place is answered now. As on a device,
+   * a build that crashes as it starts is an installed one, and here the crash ends the device (Crashes).
+   */
+  static void loaded() {
+    java.util.concurrent.CountDownLatch answers = owed;
+    if (answers == null) return;
+    LOADED.countDown();
+    try {
+      answers.await(1, TimeUnit.SECONDS);  // sent before a crash could end the process
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    }
+  }
+
+  /**
+   * On a device adbd outlives the app that `adb install` replaces; here it ends with this process, so its connections
+   * go on in the next one. Stops them between packets, writes what the next instance needs to go on ({@link #adopt}),
+   * and returns duplicates of their sockets, still open. Streams that can go on do ({@link At}: the install itself, a
+   * following logcat, a shell at its prompt); the others get a second to end, and are then closed. {@link #resume} undoes it.
+   */
+  static Handed handOver(java.io.DataOutputStream to) throws IOException {
+    long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
+    while (System.nanoTime() < until
+        && CONNECTIONS.stream().anyMatch(c -> c.streams.values().stream().anyMatch(s -> s.at == null && !s.forward))) {
+      try {
+        Thread.sleep(20);
+      } catch (InterruptedException e) {
+        break;
+      }
+    }
+    Handed h = new Handed();
+    java.util.List<Integer> sockets = new java.util.ArrayList<>();
+    java.util.List<Connection> all = new java.util.ArrayList<>(CONNECTIONS);
+    all.sort(java.util.Comparator.comparing(c -> !c.installing()));  // the one that waits for this first
+    for (Connection c : all) {
+      if (sockets.size() == HAND_MAX) break;
+      int fd = c.stop();
+      if (fd < 0) continue;  // it ended just now
+      sockets.add(fd);
+      h.connections.add(c);
+    }
+    h.sockets = sockets.stream().mapToInt(Integer::intValue).toArray();
+    to.writeInt(h.sockets.length);
+    for (Connection c : h.connections) c.write(to);
+    return h;
+  }
+
+  /** No instance took them: this one's go on where they stopped, so the client hears why. */
+  static void resume(Handed h) {
+    for (int i = 0; i < h.sockets.length; i++) h.connections.get(i).resume(h.sockets[i]);
+  }
+
+  /**
+   * Goes on with the connections the last instance handed over ({@link #handOver}). Returns whether there are any. One
+   * that cannot go on is closed, so its client hears of the end rather than wait for this instance's.
+   */
+  static boolean adopt(DataInputStream from, int[] sockets) throws IOException {
+    Map<Stream, Connection> streams = new java.util.LinkedHashMap<>();
+    int next = 0;
+    boolean any = false;
+    try {
+      int n = from.readInt();
+      if (n != sockets.length) throw new IOException(sockets.length + " adb connections handed over, not " + n);
+      while (next < n) {
+        Connection c = new Connection();
+        java.util.List<Stream> its = c.read(from);
+        try {
+          c.use(Standby.takeSocket(sockets[next++]));
+        } catch (IOException e) {
+          System.err.println("[apksim] adb: a connection of the last instance has ended: " + e.getMessage());
+          continue;
+        }
+        for (Stream s : its) streams.put(s, c);
+        c.start();
+        any = true;
+      }
+    } finally {
+      drop(sockets, next);
+      owed = new java.util.concurrent.CountDownLatch((int) streams.keySet().stream().filter(s -> s.at.answer != null).count());
+      streams.forEach((s, c) -> c.startServing(s));
+    }
+    return any;
+  }
+
+  /** Closes the handed descriptors from [from] on. */
+  static void drop(int[] sockets, int from) {
+    for (int i = from; i < sockets.length; i++) Standby.closeHanded(sockets[i]);
+  }
+
   /** One adb server's connection to this device. Streams are multiplexed on it, each served on its own thread. */
   private static final class Connection implements Runnable {
-    private final Socket socket;
-    private final OutputStream out;
+    private volatile Socket socket;
+    private volatile OutputStream out;
     private final Map<Integer, Stream> streams = new ConcurrentHashMap<>();
     private int nextId = 1;
     volatile int maxPayload = 4096;
+    /** The packet being read: its first [have] bytes. */
+    private byte[] packet = new byte[24];
+    private int have;
+    private byte[] held = new byte[0];
+    private Thread reader;
+    /** Held while a packet is handled; [frozen] is set with it and the connection's lock both held. */
+    private final Object gate = new Object();
+    private volatile boolean frozen;
 
     Connection(Socket socket) throws IOException {
-      this.socket = socket;
-      this.out = new BufferedOutputStream(socket.getOutputStream(), 64 * 1024);
+      use(socket);
+    }
+
+    /** One of the last instance's, before it has its socket ({@link #adopt}). */
+    Connection() {}
+
+    void use(Socket socket) throws IOException {
+      try {
+        // With a timeout (25 days), java.net waits in poll(), not in read(): macOS fails every later wait on a connection
+        // whose descriptor was closed under a read, through a duplicate (stop) too.
+        socket.setSoTimeout(Integer.MAX_VALUE);
+        out = new BufferedOutputStream(socket.getOutputStream(), 64 * 1024);
+        this.socket = socket;
+      } catch (IOException e) {
+        socket.close();
+        throw e;
+      }
+    }
+
+    /** Whether an install on it goes on in the next instance, which owes it the answer. */
+    boolean installing() {
+      for (Stream s : streams.values()) {
+        At at = s.at;
+        if (at != null && at.answer != null) return true;
+      }
+      return false;
+    }
+
+    void start() {
+      reader = new Thread(this, "apksim-adb-transport");
+      reader.setDaemon(true);
+      CONNECTIONS.add(this);
+      reader.start();
+    }
+
+    /**
+     * Stops between two packets each way. Returns the connection's own descriptor, open past this process, or -1 when the
+     * client has just ended it.
+     */
+    int stop() {
+      int fd = -1;
+      try {
+        synchronized (gate) {
+          for (Stream s : streams.values()) {
+            s.handed = s.at;  // its thread may go on to another command yet
+            if (s.handed == null) s.close();
+          }
+          fd = Descriptors.dup(Descriptors.of(socket));
+          // Or a close would shut the connection down, which the duplicate shares: the reader's too, once frozen is set.
+          socket.setSoLinger(true, 0);
+          synchronized (this) {
+            frozen = true;
+          }
+        }
+        socket.close();  // wakes the reader
+        reader.join(2000);
+      } catch (IOException | RuntimeException e) {
+        if (fd >= 0 && !frozen) {
+          try {
+            Descriptors.close(Descriptors.owning(fd));
+          } catch (IOException ignored) {
+            // Closed all the same, as close(2) does.
+          }
+          return -1;
+        }
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
+      return fd;
+    }
+
+    /** Goes on after {@link #stop} in this process, on the descriptor it returned: what waits to be sent is sent. */
+    void resume(int fd) {
+      try {
+        use(Standby.takeSocket(fd));
+      } catch (IOException e) {
+        // The reader ends at once then, and with it the streams.
+      }
+      synchronized (this) {
+        frozen = false;
+        notifyAll();
+      }
+      start();
+    }
+
+    synchronized void write(java.io.DataOutputStream to) throws IOException {
+      to.writeInt(maxPayload);
+      to.writeInt(nextId);
+      to.writeInt(have);
+      to.write(packet, 0, have);
+      java.util.List<Stream> all = new java.util.ArrayList<>(streams.values());
+      all.removeIf(s -> s.handed == null);
+      to.writeInt(all.size());
+      for (Stream s : all) s.write(to);
+    }
+
+    java.util.List<Stream> read(DataInputStream from) throws IOException {
+      maxPayload = from.readInt();
+      nextId = from.readInt();
+      held = from.readNBytes(from.readInt());
+      java.util.List<Stream> all = new java.util.ArrayList<>();
+      for (int n = from.readInt(); n > 0; n--) {
+        Stream s = Stream.read(this, from);
+        streams.put(s.local, s);
+        all.add(s);
+      }
+      return all;
+    }
+
+    private void whileFrozen() throws IOException {
+      while (frozen) {
+        try {
+          wait();
+        } catch (InterruptedException e) {
+          throw new IOException(e);
+        }
+      }
     }
 
     synchronized void send(int cmd, int arg0, int arg1, byte[] data, int off, int len) throws IOException {
+      whileFrozen();
       ByteBuffer h = ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN);
       int sum = 0;
       for (int i = off; i < off + len; i++) sum += data[i] & 0xff;
@@ -156,14 +406,36 @@ final class AdbServer {
       send(cmd, arg0, arg1, new byte[0], 0, 0);
     }
 
+    /** A stream's data, or its OKAY for the client's (null), with what is owed for it noted as it goes. */
+    synchronized void send(Stream s, byte[] data, int off, int len) throws IOException {
+      whileFrozen();
+      if (data == null) {
+        s.owesOkay = false;
+        send(A_OKAY, s.local, s.remote);
+      } else {
+        s.unacked = true;
+        send(A_WRTE, s.local, s.remote, data, off, len);
+      }
+    }
+
+    private void fill(InputStream in, int len) throws IOException {
+      if (packet.length < len) packet = java.util.Arrays.copyOf(packet, len);
+      while (have < len) {
+        int n = in.read(packet, have, len - have);
+        if (n < 0) throw new EOFException();
+        have += n;
+      }
+    }
+
     @Override
     public void run() {
-      try (socket) {
-        DataInputStream in = new DataInputStream(socket.getInputStream());
-        byte[] header = new byte[24];
+      try (Socket socket = this.socket) {
+        InputStream in = socket.getInputStream();
+        if (held.length > 0) in = new java.io.SequenceInputStream(new java.io.ByteArrayInputStream(held), in);
+        held = new byte[0];
         while (true) {
-          in.readFully(header);
-          ByteBuffer h = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN);
+          fill(in, 24);
+          ByteBuffer h = ByteBuffer.wrap(packet).order(ByteOrder.LITTLE_ENDIAN);
           int cmd = h.getInt();
           int arg0 = h.getInt();
           int arg1 = h.getInt();
@@ -172,38 +444,51 @@ final class AdbServer {
           // request to this port) end the connection before anything is read as a command.
           if (h.getInt(20) != ~cmd) throw new IOException("not an adb packet");
           if (len < 0 || len > 16 * 1024 * 1024) throw new IOException("bad adb packet length " + len);
-          byte[] data = new byte[len];
-          in.readFully(data);
-          switch (cmd) {
-            case A_CNXN -> {
-              maxPayload = Math.max(4096, Math.min(arg1, MAX_PAYLOAD));
-              byte[] banner = banner().getBytes(StandardCharsets.UTF_8);
-              send(A_CNXN, VERSION, MAX_PAYLOAD, banner, 0, banner.length);
-            }
-            case A_OPEN -> open(arg0, nul(data));
-            case A_OKAY -> {
-              Stream s = streams.get(arg1);
-              if (s != null) s.window.release();
-            }
-            case A_WRTE -> {
-              Stream s = streams.get(arg1);
-              if (s == null) send(A_CLSE, 0, arg0);
-              else s.received(data);
-            }
-            case A_CLSE -> {
-              Stream s = streams.remove(arg1);
-              if (s != null) s.remoteClosed();
-            }
-            default -> {
-              // AUTH and STLS only follow a device's request for them, which this device never makes.
-            }
+          fill(in, 24 + len);
+          synchronized (gate) {
+            if (frozen) return;  // the next instance's to handle
+            handle(cmd, arg0, arg1, java.util.Arrays.copyOfRange(packet, 24, 24 + len));
+            have = 0;
           }
         }
       } catch (IOException e) {
-        // The adb server went away (adb disconnect, or kill-server).
+        // The adb server went away (adb disconnect, or kill-server), or the next instance goes on with it (stop).
       } finally {
-        for (Stream s : streams.values()) s.remoteClosed();
-        streams.clear();
+        CONNECTIONS.remove(this);
+        if (!frozen) {
+          for (Stream s : streams.values()) s.remoteClosed();
+          streams.clear();
+        }
+      }
+    }
+
+    private void handle(int cmd, int arg0, int arg1, byte[] data) throws IOException {
+      switch (cmd) {
+        case A_CNXN -> {
+          maxPayload = Math.max(4096, Math.min(arg1, MAX_PAYLOAD));
+          byte[] banner = banner().getBytes(StandardCharsets.UTF_8);
+          send(A_CNXN, VERSION, MAX_PAYLOAD, banner, 0, banner.length);
+        }
+        case A_OPEN -> open(arg0, nul(data));
+        case A_OKAY -> {
+          Stream s = streams.get(arg1);
+          if (s != null) {
+            s.unacked = false;
+            s.window.release();
+          }
+        }
+        case A_WRTE -> {
+          Stream s = streams.get(arg1);
+          if (s == null) send(A_CLSE, 0, arg0);
+          else s.received(data);
+        }
+        case A_CLSE -> {
+          Stream s = streams.remove(arg1);
+          if (s != null) s.remoteClosed();
+        }
+        default -> {
+          // AUTH and STLS only follow a device's request for them, which this device never makes.
+        }
       }
     }
 
@@ -230,7 +515,8 @@ final class AdbServer {
           }
           Stream s;
           try {
-            s = accept(remote);
+            s = accept(remote, service);
+            s.forward = true;
           } catch (IOException e) {
             try {
               target.close();
@@ -253,19 +539,22 @@ final class AdbServer {
         send(A_CLSE, 0, remote);
         return;
       }
-      Stream s = accept(remote);
-      Thread t = new Thread(() -> serve(s, service), "apksim-adb-" + service.split("[: ]", 2)[0]);
+      startServing(accept(remote, service));
+    }
+
+    private void startServing(Stream s) {
+      Thread t = new Thread(() -> serve(s, s.service), "apksim-adb-" + s.service.split("[: ]", 2)[0]);
       t.setDaemon(true);
       t.start();
     }
 
     /** A new stream for the client's REMOTE id, registered before its OKAY so that the client's writes find it. */
-    private Stream accept(int remote) throws IOException {
+    private Stream accept(int remote, String service) throws IOException {
       int local;
       synchronized (this) {
         local = nextId++;
       }
-      Stream s = new Stream(this, local, remote);
+      Stream s = new Stream(this, local, remote, service);
       streams.put(local, s);
       send(A_OKAY, local, remote);
       return s;
@@ -343,7 +632,12 @@ final class AdbServer {
           // the raw stream here never has either: both deliver bytes as written.
           String cmd = service.substring(service.indexOf(':') + 1);
           boolean exec = service.startsWith("exec:");
-          if (service.startsWith("shell,v2,") || service.startsWith("shell,v2:")) {
+          boolean v2 = service.startsWith("shell,v2,") || service.startsWith("shell,v2:");
+          if (answered(s, cmd.isBlank() && !exec, v2)) {
+            s.out.flush();
+            return;
+          }
+          if (v2) {
             shellV2(s, cmd);
             s.out.flush();
             return;
@@ -355,8 +649,8 @@ final class AdbServer {
             return;
           }
           if (s.isClosed()) return;  // the client gave up while the request was held
-          if (cmd.isBlank() && !exec) new AdbShell(s.out, InputStream.nullInputStream(), s::isClosed).interactive(s.in);
-          else new AdbShell(s.out, s.in, s::isClosed).run(cmd);
+          if (cmd.isBlank() && !exec) new AdbShell(s.out, InputStream.nullInputStream(), s::isClosed).on(s).interactive(s.in, s.at);
+          else new AdbShell(s.out, s.in, s::isClosed).on(s).run(cmd, s.at);
         }
         s.out.flush();
       } catch (IOException e) {
@@ -374,10 +668,29 @@ final class AdbServer {
       }
     }
 
-    // dadb requests v2 directly. Frame stdout (1) and exit (3) for single commands.
-    // Keep it out of CNXN until interactive input and separate stderr work too.
-    private void shellV2(Stream s, String cmd) throws IOException {
-      OutputStream stdout = new OutputStream() {
+    /**
+     * Answers the install the last instance left to this one, once the build is loaded ({@link #loaded}). Returns whether
+     * that was all: the rest of its command line waits for the framework.
+     */
+    private boolean answered(Stream s, boolean terminal, boolean v2) throws IOException, InterruptedException {
+      At at = s.at;
+      if (at == null || at.answer == null) return false;
+      try {
+        if (!LOADED.await(60, TimeUnit.SECONDS)) return false;
+        OutputStream to = v2 ? v2Output(s) : s.out;
+        to.write((terminal ? at.answer.replace("\n", "\r\n") : at.answer).getBytes(StandardCharsets.UTF_8));
+        boolean all = !terminal && at.line.isEmpty();
+        if (all && v2) s.out.write(new byte[] {3, 1, 0, 0, 0, 0});
+        s.out.flush();
+        s.at = new At(at.line, at.index, at.cwd, "");
+        return all;
+      } finally {
+        owed.countDown();
+      }
+    }
+
+    private static OutputStream v2Output(Stream s) {
+      return new OutputStream() {
         public void write(int b) throws IOException { write(new byte[] {(byte) b}); }
         public synchronized void write(byte[] b, int off, int len) throws IOException {
           s.out.write(ByteBuffer.allocate(5).order(ByteOrder.LITTLE_ENDIAN).put((byte) 1).putInt(len).array());
@@ -385,11 +698,17 @@ final class AdbServer {
         }
         public void flush() throws IOException { s.out.flush(); }
       };
+    }
+
+    // dadb requests v2 directly. Frame stdout (1) and exit (3) for single commands.
+    // Keep it out of CNXN until interactive input and separate stderr work too.
+    private void shellV2(Stream s, String cmd) throws IOException {
+      OutputStream stdout = v2Output(s);
       int status = 1;
       try {
         if (!awaitFramework()) throw new IOException("apksim: still starting, retry");
         if (s.isClosed()) return;
-        status = new AdbShell(stdout, InputStream.nullInputStream(), s::isClosed).run(cmd);
+        status = new AdbShell(stdout, InputStream.nullInputStream(), s::isClosed).on(s).run(cmd, s.at);
       } catch (Exception e) {
         stdout.write(("error: " + e + "\n").getBytes(StandardCharsets.UTF_8));
       }
@@ -413,14 +732,56 @@ final class AdbServer {
     private final BlockingQueue<byte[]> incoming = new ArrayBlockingQueue<>(4);
     private static final byte[] EOF = new byte[0];
     private volatile boolean closed;
-    final InputStream in = new In();
+    private final In input = new In();
+    final InputStream in = input;
     final OutputStream out;
+    private final String service;
+    private volatile boolean forward;
+    /** Where the next instance would go on with it, or null when it could not ({@link #handOver}). */
+    volatile At at;
+    /** {@link #at} as it was when the connection stopped. */
+    private At handed;
+    /** A packet sent and one received without an OKAY for it yet. */
+    private volatile boolean unacked;
+    private volatile boolean owesOkay;
 
-    Stream(Connection c, int local, int remote) {
+    Stream(Connection c, int local, int remote, String service) {
+      this.service = service;
       this.c = c;
       this.local = local;
       this.remote = remote;
       this.out = new BufferedOutputStream(new Out(), c.maxPayload);
+    }
+
+    void write(java.io.DataOutputStream to) throws IOException {
+      to.writeInt(local);
+      to.writeInt(remote);
+      Updates.text(to, service);
+      to.writeBoolean(unacked);
+      to.writeBoolean(owesOkay);
+      byte[] unread = input.unread();
+      to.writeInt(unread.length);
+      to.write(unread);
+      At at = handed;
+      to.writeBoolean(at.line != null);
+      if (at.line != null) Updates.text(to, at.line);
+      to.writeInt(at.index);
+      Updates.text(to, at.cwd);
+      to.writeBoolean(at.answer != null);
+      if (at.answer != null) Updates.text(to, at.answer);
+    }
+
+    static Stream read(Connection c, DataInputStream from) throws IOException {
+      Stream s = new Stream(c, from.readInt(), from.readInt(), Updates.text(from));
+      if (from.readBoolean()) {
+        s.unacked = true;
+        s.window.drainPermits();
+      }
+      boolean owes = from.readBoolean();
+      s.input.buf = from.readNBytes(from.readInt());
+      s.at = new At(from.readBoolean() ? Updates.text(from) : null, from.readInt(), Updates.text(from), from.readBoolean() ? Updates.text(from) : null);
+      if (owes) c.send(s, null, 0, 0);
+      return s;
     }
 
     boolean isClosed() {
@@ -428,6 +789,7 @@ final class AdbServer {
     }
 
     void received(byte[] data) {
+      owesOkay = true;
       if (!incoming.offer(data)) System.err.println("[apksim] adb: peer wrote without waiting for OKAY");
     }
 
@@ -455,6 +817,13 @@ final class AdbServer {
       private byte[] buf = new byte[0];
       private int pos;
 
+      byte[] unread() {
+        java.io.ByteArrayOutputStream b = new java.io.ByteArrayOutputStream();
+        b.write(buf, pos, buf.length - pos);
+        for (byte[] next : incoming) b.writeBytes(next);
+        return b.toByteArray();
+      }
+
       private boolean fill() throws IOException {
         while (pos >= buf.length) {
           if (buf == EOF) return false;
@@ -467,7 +836,7 @@ final class AdbServer {
             }
             buf = next;
             pos = 0;
-            c.send(A_OKAY, local, remote);  // ready for the next packet
+            c.send(Stream.this, null, 0, 0);  // ready for the next packet
           } catch (InterruptedException e) {
             throw new IOException(e);
           }
@@ -517,7 +886,7 @@ final class AdbServer {
           }
           if (closed) throw new IOException("stream closed");
           int n = Math.min(len, c.maxPayload);
-          c.send(A_WRTE, local, remote, b, off, n);
+          c.send(Stream.this, b, off, n);
           off += n;
           len -= n;
         }

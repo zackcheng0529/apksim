@@ -741,6 +741,12 @@ if [[ -n "$UISERVER" ]]; then
 fi
 python3 "$ROOT/scripts/perfetto-check.py" --port "$PORT" --adb-port "$ADB_PORT" --traces /work "$OUT"
 session_gaps
+# `adb install -r` of another build restarts the instance with it (issue 1143). After the gaps: the new process has
+# counted none.
+if [[ -n "$UISERVER" ]]; then
+  python3 "$ROOT/scripts/adb-check.py" --update "$APK" "$UISERVER" "localhost:$ADB_PORT"
+  adb disconnect "localhost:$ADB_PORT" >/dev/null 2>&1 || true
+fi
 }
 
 app_aux_containers() {

@@ -297,7 +297,7 @@ Each phase is a set of pull requests that ships on its own and ends with a check
    `<queries>`), an intent for another app goes to the system (`Host.updateActivityStack`, `SystemLink`), and results
    come back (`ActivityResults`). Check: the peer fixture answers `startActivityForResult` from the test app
    (`scripts/crossapp-check.py` in CI, `scripts/multiapp-check.sh` with the shell on a Mac). `adb install` into the
-   system's registry is not done: each instance still takes only instrumentation APKs (`Packages`).
+   system's registry is not done: each instance takes only its own app's builds and instrumentation APKs (`Packages`).
 4. **Binder transport (done).** Cross-app `bindService` through generic binder proxies over loopback sockets
    between the processes, binder threads, `linkToDeath` (done: "Services across apps" above; `scripts/crossapp-check.py`
    binds the peer fixture's AIDL service, calls it with a callback and a one-way call, times 10,000 calls and ends the

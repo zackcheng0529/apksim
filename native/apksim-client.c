@@ -30,6 +30,9 @@
 // listens on fails at once, so looking in empty slots costs microseconds.
 #define POOL_MAX 8
 
+// Sockets an instance hands the one that takes its place (`adb install` of a new build: the adb connection), at most.
+#define HAND_MAX 8
+
 static void sock_path(char *out, size_t n, const char *root, const char *flags, int slot) {
   // FNV-1a over everything a standby's JVM fixes at its start: the apksim folder and the sandbox flags, and the pool
   // slot past the first, so that slot 0 keeps the name a lone standby always had. (Not the working directory: the
@@ -99,6 +102,44 @@ static int read_full(int fd, void *buf, size_t n) {
   return 0;
 }
 
+// The sockets the instance before this launch handed over, open in this process: "fds=N:N" in APKSIM_RESTART (below, or
+// passed on by a launcher this process ran). Returns how many.
+static int handed_fds(int *out) {
+  const char *s = getenv("APKSIM_RESTART");
+  if (!s || !(s = strstr(s, ";fds="))) return 0;
+  int n = 0;
+  for (s += 5; n < HAND_MAX && *s >= '0' && *s <= '9'; s++) {
+    char *end;
+    out[n] = (int) strtol(s, &end, 10);
+    if (fcntl(out[n], F_GETFD) < 0) return 0;  // not a launch's own: nothing is handed over
+    n++;
+    s = end;
+    if (*s != ':') break;
+  }
+  return n;
+}
+
+// Reads the instance's answer's first bytes, and the sockets that came with them. Returns -1 at the connection's end.
+static int read_answer(int fd, unsigned char x[5], int *fds, int *n) {
+  char control[CMSG_SPACE(HAND_MAX * sizeof(int))];
+  struct iovec iov = {x, 5};
+  struct msghdr msg;
+  memset(&msg, 0, sizeof msg);
+  msg.msg_iov = &iov;
+  msg.msg_iovlen = 1;
+  msg.msg_control = control;
+  msg.msg_controllen = sizeof control;
+  ssize_t r;
+  do r = recvmsg(fd, &msg, 0); while (r < 0 && errno == EINTR);
+  if (r <= 0) return -1;
+  struct cmsghdr *cm = CMSG_FIRSTHDR(&msg);
+  if (cm && cm->cmsg_level == SOL_SOCKET && cm->cmsg_type == SCM_RIGHTS) {
+    *n = (int) ((cm->cmsg_len - CMSG_LEN(0)) / sizeof(int));
+    memcpy(fds, CMSG_DATA(cm), (size_t) *n * sizeof(int));
+  }
+  return r < 5 ? read_full(fd, x + r, (size_t) (5 - r)) : 0;
+}
+
 // Hands the launch to the standby at the other end of fd. Returns -1 if it did not take it (it declined, or another
 // launch got it first: a standby accepts one connection and closes its socket, so a second launch that connected in
 // the meantime is never answered), and the instance's exit code once it has; an app's restart execs the launcher.
@@ -117,7 +158,9 @@ static int handoff(int fd, long long t0, const char *launcher, int argc, char **
   p = stpcpy(p, cwd) + 1;
   for (int i = 6; i < sep; i++) p = stpcpy(p, argv[i]) + 1;
   uint32_t n = (uint32_t) len;
-  int fds[3] = {0, 1, 2};
+  int fds[3 + HAND_MAX] = {0, 1, 2};
+  int handed = handed_fds(fds + 3);
+  size_t fdlen = (size_t) (3 + handed) * sizeof(int);
   char control[CMSG_SPACE(sizeof fds)];
   memset(control, 0, sizeof control);
   struct iovec iov = {&n, sizeof n};
@@ -126,29 +169,35 @@ static int handoff(int fd, long long t0, const char *launcher, int argc, char **
   msg.msg_iov = &iov;
   msg.msg_iovlen = 1;
   msg.msg_control = control;
-  msg.msg_controllen = sizeof control;
+  msg.msg_controllen = CMSG_SPACE(fdlen);
   struct cmsghdr *cm = CMSG_FIRSTHDR(&msg);
   cm->cmsg_level = SOL_SOCKET;
   cm->cmsg_type = SCM_RIGHTS;
-  cm->cmsg_len = CMSG_LEN(sizeof fds);
-  memcpy(CMSG_DATA(cm), fds, sizeof fds);
+  cm->cmsg_len = CMSG_LEN(fdlen);
+  memcpy(CMSG_DATA(cm), fds, fdlen);
   signal(SIGPIPE, SIG_IGN);
   char ack = 0;
   if (sendmsg(fd, &msg, 0) == (ssize_t) sizeof n && write(fd, body, len) == (ssize_t) len && read_full(fd, &ack, 1) == 0 &&
       ack == 'A') {
     // The launch is the standby's now. Wait for its exit code; Ctrl-C or a kill ends this process, and the
     // instance, seeing the connection close, quits too.
+    for (int i = 0; i < handed; i++) close(fds[3 + i]);  // the instance's own now: they close when it closes them
     unsigned char x[5];
-    if (read_full(fd, x, 5) != 0) return *code = 134, 1;  // the instance died without an exit code (crashed)
+    int next[HAND_MAX], nnext = 0;
+    if (read_answer(fd, x, next, &nnext) != 0) return *code = 134, 1;  // the instance died without an exit code (crashed)
     if (x[0] == 'X') return *code = (x[1] << 24) | (x[2] << 16) | (x[3] << 8) | x[4], 1;
     if (x[0] == 'R') {
       // The app restarted its process (Restarts.java, issue 658): the same launch again, from this process, which
       // the shell and the terminal still know as the launch. What the new instance keeps of the old one (its data
       // slot, control port, window position) travels in APKSIM_RESTART, which the launcher passes on.
       uint32_t plen = ((uint32_t) x[1] << 24) | (x[2] << 16) | (x[3] << 8) | x[4];
-      char payload[4097];
+      char payload[4097 + 5 + HAND_MAX * 12];
       if (plen > 4096 || read_full(fd, payload, plen) != 0) return *code = 134, 1;
       payload[plen] = 0;
+      for (int i = 0; i < nnext; i++) {
+        size_t at = strlen(payload);
+        snprintf(payload + at, sizeof payload - at, "%s%d", i == 0 ? ";fds=" : ":", next[i]);
+      }
       // Until the old instance has gone (its end closes the connection): it holds the data slot and the port. At
       // most 10 s; the new instance then waits for the slot itself.
       struct pollfd pf = {fd, POLLIN, 0};

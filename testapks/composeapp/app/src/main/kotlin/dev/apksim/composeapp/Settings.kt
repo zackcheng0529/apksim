@@ -275,6 +275,12 @@ class ReminderReceiver : android.content.BroadcastReceiver() {
   }
 }
 
+class UpdatedReceiver : android.content.BroadcastReceiver() {
+  override fun onReceive(c: android.content.Context, i: android.content.Intent) {
+    android.util.Log.i("UpdatedReceiver", "got ${i.action}")
+  }
+}
+
 class UploadService : android.app.Service() {
   override fun onBind(i: android.content.Intent?) = null
   override fun onStartCommand(i: android.content.Intent?, flags: Int, id: Int): Int {

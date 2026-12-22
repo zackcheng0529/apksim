@@ -42,6 +42,9 @@ public final class LaunchBroadcasts {
    * delivered. A bad spec or a receiver that throws is logged and the launch goes on.
    */
   static void send(android.app.Application app) {
+    if (Updates.justInstalled()) {
+      deliver(app, new Intent(Intent.ACTION_MY_PACKAGE_REPLACED).setPackage(app.getPackageName()));
+    }
     if (Restarts.restarted()) return;  // sent once, to the launch: not again when the app restarts its process
     for (int i = 0; ; i++) {
       String s = System.getProperty("apksim.broadcast." + i);
@@ -53,30 +56,33 @@ public final class LaunchBroadcasts {
         System.err.println("[apksim] " + e.getMessage());
         continue;
       }
-      try {
-        Intent in = intent(spec, app.getPackageName());
-        String[] result = {null};
-        // The launch's own broadcasts are for this app, not the others under `apksim os` (RemoteBroadcasts).
-        RemoteBroadcasts.locally(() -> app.sendOrderedBroadcast(in, null, new android.content.BroadcastReceiver() {
-          @Override
-          public void onReceive(android.content.Context c, Intent i) {
-            result[0] = "result=" + getResultCode();
-          }
+      deliver(app, intent(spec, app.getPackageName()));
+    }
+  }
 
-          // Robolectric's instrumented BroadcastReceiver has this, which javac does not see (as AdbShell's).
-          public Object $$robo$getData() {
-            try {
-              return android.content.BroadcastReceiver.class.getField("__robo_data__").get(this);
-            } catch (ReflectiveOperationException e) {
-              throw new IllegalStateException(e);
-            }
+  private static void deliver(android.app.Application app, Intent in) {
+    try {
+      String[] result = {null};
+      // The launch's own broadcasts are for this app, not the others under `apksim os` (RemoteBroadcasts).
+      RemoteBroadcasts.locally(() -> app.sendOrderedBroadcast(in, null, new android.content.BroadcastReceiver() {
+        @Override
+        public void onReceive(android.content.Context c, Intent i) {
+          result[0] = "result=" + getResultCode();
+        }
+
+        // Robolectric's instrumented BroadcastReceiver has this, which javac does not see (as AdbShell's).
+        public Object $$robo$getData() {
+          try {
+            return android.content.BroadcastReceiver.class.getField("__robo_data__").get(this);
+          } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
           }
-        }, null, 0, null, null));
-        org.robolectric.shadows.ShadowLooper.idleMainLooper();
-        System.err.println("[apksim] broadcast " + spec.action() + ": " + (result[0] != null ? result[0] : "result=0"));
-      } catch (Throwable t) {
-        System.err.println("[apksim] broadcast " + spec.action() + ": failed: " + t);
-      }
+        }
+      }, null, 0, null, null));
+      org.robolectric.shadows.ShadowLooper.idleMainLooper();
+      System.err.println("[apksim] broadcast " + in.getAction() + ": " + (result[0] != null ? result[0] : "result=0"));
+    } catch (Throwable t) {
+      System.err.println("[apksim] broadcast " + in.getAction() + ": failed: " + t);
     }
   }
 }

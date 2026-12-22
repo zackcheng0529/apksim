@@ -22,6 +22,17 @@
 static int conn = -1;
 static int pending[3] = {-1, -1, -1};
 
+// Sockets an instance hands its successor (AdbServer's connections, when `adb install` puts a new build in place):
+// through the launcher's client from one standby to the next, or kept open by the exec of a cold launch.
+#define HAND_MAX 8
+static int handed[HAND_MAX];
+static int nhanded = 0;
+
+static void drop_handed(void) {
+  for (int i = 0; i < nhanded; i++) close(handed[i]);
+  nhanded = 0;
+}
+
 JNIEXPORT jint JNICALL Java_dev_apksim_Standby_nativeListen(JNIEnv *env, jclass c, jstring jpath) {
   const char *path = (*env)->GetStringUTFChars(env, jpath, NULL);
   struct sockaddr_un addr;
@@ -78,7 +89,7 @@ JNIEXPORT jbyteArray JNICALL Java_dev_apksim_Standby_nativeAccept(JNIEnv *env, j
     int fd = accept(lfd, NULL, NULL);
     if (fd < 0) continue;
     uint32_t len = 0;
-    char control[CMSG_SPACE(3 * sizeof(int))];
+    char control[CMSG_SPACE((3 + HAND_MAX) * sizeof(int))];
     struct iovec iov = {&len, sizeof len};
     struct msghdr msg;
     memset(&msg, 0, sizeof msg);
@@ -90,8 +101,11 @@ JNIEXPORT jbyteArray JNICALL Java_dev_apksim_Standby_nativeAccept(JNIEnv *env, j
     do r = recvmsg(fd, &msg, MSG_WAITALL); while (r < 0 && errno == EINTR);
     int fds[3] = {-1, -1, -1};
     struct cmsghdr *cm = CMSG_FIRSTHDR(&msg);
-    if (cm && cm->cmsg_level == SOL_SOCKET && cm->cmsg_type == SCM_RIGHTS && cm->cmsg_len == CMSG_LEN(3 * sizeof(int))) {
+    if (cm && cm->cmsg_level == SOL_SOCKET && cm->cmsg_type == SCM_RIGHTS && cm->cmsg_len >= CMSG_LEN(3 * sizeof(int))
+        && cm->cmsg_len <= CMSG_LEN((3 + HAND_MAX) * sizeof(int))) {
       memcpy(fds, CMSG_DATA(cm), sizeof fds);
+      nhanded = (int) ((cm->cmsg_len - CMSG_LEN(0)) / sizeof(int)) - 3;
+      memcpy(handed, CMSG_DATA(cm) + sizeof fds, (size_t) nhanded * sizeof(int));
     }
     char *body = NULL;
     int ok = r == (ssize_t) sizeof len && fds[2] >= 0 && len < (1u << 20);
@@ -102,6 +116,7 @@ JNIEXPORT jbyteArray JNICALL Java_dev_apksim_Standby_nativeAccept(JNIEnv *env, j
     if (!ok) {
       // Not a launch (or a broken one): forget it and keep waiting.
       for (int i = 0; i < 3; i++) if (fds[i] >= 0) close(fds[i]);
+      drop_handed();
       free(body);
       close(fd);
       continue;
@@ -136,8 +151,33 @@ JNIEXPORT void JNICALL Java_dev_apksim_Standby_nativeDecline(JNIEnv *env, jclass
     if (pending[i] >= 0) close(pending[i]);
     pending[i] = -1;
   }
+  drop_handed();
   if (conn >= 0) close(conn);
   conn = -1;
+}
+
+// The sockets the launch brought after its stdio, in the order the last instance named them.
+JNIEXPORT jintArray JNICALL Java_dev_apksim_Standby_nativeHanded(JNIEnv *env, jclass c) {
+  jintArray out = (*env)->NewIntArray(env, nhanded);
+  jint n[HAND_MAX];
+  for (int i = 0; i < nhanded; i++) n[i] = handed[i];
+  if (out) (*env)->SetIntArrayRegion(env, out, 0, nhanded, n);
+  nhanded = 0;
+  return out;
+}
+
+// Puts the connection FD, which the last instance (or this one, in AdbServer's hand-over) had, behind the connected
+// socket ONTO of java.net, whose own connection ends. SO_LINGER 0 kept Java's close there from shutting it down: closing
+// it is an ordinary close from here on. False when FD is no socket.
+JNIEXPORT jboolean JNICALL Java_dev_apksim_Standby_nativeTakeSocket(JNIEnv *env, jclass c, jint fd, jint onto) {
+  struct linger off = {0, 0};
+  if (setsockopt(fd, SOL_SOCKET, SO_LINGER, &off, sizeof off) != 0) return JNI_FALSE;
+  int f = fcntl(fd, F_GETFL);
+  if (f >= 0) fcntl(fd, F_SETFL, f & ~O_NONBLOCK);
+  if (dup2(fd, onto) < 0) return JNI_FALSE;
+  fcntl(onto, F_SETFD, FD_CLOEXEC);
+  close(fd);
+  return JNI_TRUE;
 }
 
 // Blocks until the client goes away.
@@ -173,14 +213,39 @@ JNIEXPORT void JNICALL Java_dev_apksim_Standby_nativeLeave(JNIEnv *env, jclass c
 }
 
 // The app restarted its process (Restarts.java, issue 658): tells the client, which waits for this process to end and
-// runs the launch again with PAYLOAD in APKSIM_RESTART. 'R', the length, the bytes.
-JNIEXPORT jboolean JNICALL Java_dev_apksim_Standby_nativeSendRestart(JNIEnv *env, jclass c, jbyteArray jpayload) {
+// runs the launch again with PAYLOAD in APKSIM_RESTART. 'R', the length, the bytes; the sockets to hand over go with the
+// first of them.
+JNIEXPORT jboolean JNICALL Java_dev_apksim_Standby_nativeSendRestart(JNIEnv *env, jclass c, jbyteArray jpayload, jintArray jkeep) {
   if (conn < 0) return JNI_FALSE;
   jsize n = (*env)->GetArrayLength(env, jpayload);
   if (n < 0 || n > 4096) return JNI_FALSE;
   unsigned char b[5 + 4096] = {'R', (unsigned char) (n >> 24), (unsigned char) (n >> 16), (unsigned char) (n >> 8), (unsigned char) n};
   (*env)->GetByteArrayRegion(env, jpayload, 0, n, (jbyte *) (b + 5));
   size_t sent = 0, len = (size_t) n + 5;
+  int keep[HAND_MAX];
+  jsize k = (*env)->GetArrayLength(env, jkeep);
+  if (k > HAND_MAX) return JNI_FALSE;
+  if (k > 0) {
+    (*env)->GetIntArrayRegion(env, jkeep, 0, k, (jint *) keep);
+    char control[CMSG_SPACE(sizeof keep)];
+    memset(control, 0, sizeof control);
+    struct iovec iov = {b, len};
+    struct msghdr msg;
+    memset(&msg, 0, sizeof msg);
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = control;
+    msg.msg_controllen = CMSG_SPACE((size_t) k * sizeof(int));
+    struct cmsghdr *cm = CMSG_FIRSTHDR(&msg);
+    cm->cmsg_level = SOL_SOCKET;
+    cm->cmsg_type = SCM_RIGHTS;
+    cm->cmsg_len = CMSG_LEN((size_t) k * sizeof(int));
+    memcpy(CMSG_DATA(cm), keep, (size_t) k * sizeof(int));
+    ssize_t r;
+    do r = sendmsg(conn, &msg, 0); while (r < 0 && errno == EINTR);
+    if (r <= 0) return JNI_FALSE;
+    sent = (size_t) r;
+  }
   while (sent < len) {
     ssize_t r = write(conn, b + sent, len - sent);
     if (r < 0 && errno == EINTR) continue;
@@ -192,9 +257,9 @@ JNIEXPORT jboolean JNICALL Java_dev_apksim_Standby_nativeSendRestart(JNIEnv *env
 
 // A cold launch restarting (no client stands in for it): this process becomes the new JVM, so the shell that waits for
 // it, its terminal, its PID (the scratch folder and the sandbox's rules name it) and its sandbox all stay. Every
-// descriptor but stdin, stdout and stderr closes at the exec (the control port's listener, the data slot's lock).
-// Returns errno when the exec failed; never returns otherwise.
-JNIEXPORT jint JNICALL Java_dev_apksim_Standby_nativeExec(JNIEnv *env, jclass c, jobjectArray jargv) {
+// descriptor but stdin, stdout, stderr and the sockets handed over closes at the exec (the control port's listener, the
+// data slot's lock). Returns errno when the exec failed; never returns otherwise.
+JNIEXPORT jint JNICALL Java_dev_apksim_Standby_nativeExec(JNIEnv *env, jclass c, jobjectArray jargv, jintArray jkeep) {
   jsize n = (*env)->GetArrayLength(env, jargv);
   char **argv = calloc((size_t) n + 1, sizeof(char *));
   if (!argv || n < 1) return ENOMEM;
@@ -221,6 +286,11 @@ JNIEXPORT jint JNICALL Java_dev_apksim_Standby_nativeExec(JNIEnv *env, jclass c,
     int f = fcntl(fd, F_GETFD);
     if (f >= 0) fcntl(fd, F_SETFD, f | FD_CLOEXEC);
   }
+  jint keep[HAND_MAX];
+  jsize k = (*env)->GetArrayLength(env, jkeep);
+  if (k > HAND_MAX) k = HAND_MAX;
+  (*env)->GetIntArrayRegion(env, jkeep, 0, k, keep);
+  for (jsize i = 0; i < k; i++) fcntl(keep[i], F_SETFD, 0);
   sigset_t none;
   sigemptyset(&none);
   sigprocmask(SIG_SETMASK, &none, NULL);

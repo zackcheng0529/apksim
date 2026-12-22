@@ -40,10 +40,12 @@ instrumentation, as on a device.
 | Device state kept with the slot | `/sdcard` and the Settings values, as the app left them: `--sdcard-file` and `--setting` seeds are not written again, and `--broadcast` is not sent again. |
 | `--data-file` | Written again, over what the app had there: it says how the app starts. Leave it out where the app's own change to that file must survive its restart. |
 | Control port | The same number, also one `--control auto` picked. Connections end with the old process: connect again (`drive.py`, `ctl.py` and the MCP server do). The line `[apksim] control port N` is printed again for `auto`. |
+| adb port | The same number, also one `--adb auto` or `--adb emulator` picked. |
+| Build | The one that ran: also one `adb install` put in place ([adb device](../website/docs/adb-device.md)). |
 | Window | A new window where the old one was, in the same window mode. A visible canvas window returns behind other windows without taking focus. A parked one stays in the menu. |
 | Activity | The launcher activity, whatever `--activity` said and whichever activity the app started (the line names it). |
 | Process | A new one: new `Application`, statics, threads and native libraries. `stats` shows the new `pid` after a warm launch; a cold launch keeps its PID (the JVM replaces itself). |
-| Not kept | Anything set over the control channel after the launch (network rules and conditions, `sysfs` values, `logcat on`, a rotation, a clock), the flight recorder's rings (`--rec`), an `--adb auto` port's number. Set them again once the app is back. |
+| Not kept | Anything set over the control channel after the launch (network rules and conditions, `sysfs` values, `logcat on`, a rotation, a clock), and the flight recorder's rings (`--rec`). Set them again once the app is back. |
 
 How long it takes: the test app is back in ~0.25 s when a standby is ready (the usual case once an instance has run
 for a second) and ~0.8 s otherwise.
@@ -107,6 +109,6 @@ statics are gone (`process-death` keeps them). `Restarts` recognises the hand-of
 - **serve and beam:** the instance is launched with `APKSIM_RELAUNCH=session`: it prints the restart line ending
   `the session launches it again` and exits as it always did. `Session.restart` starts the next instance.
 
-What the new launch keeps travels as `-Dapksim.restart=slot=NAME;control=PORT;at=X:Y;float=on|off;times=T1:T2` (from the client or
+What the new launch keeps travels as `-Dapksim.restart=slot=NAME;control=PORT;at=X:Y;float=on|off;adb=PORT;times=T1:T2` (from the client or
 the session in `APKSIM_RESTART`, which the launcher checks and passes on). The slot is taken exactly, waiting up to
 10 s for the old instance to let go of it, never another one.

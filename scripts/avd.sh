@@ -311,7 +311,7 @@ EOF
   cat <<EOF
 - If the Device Manager does not list it, refresh it (or restart Android Studio).
 - Start opens apksim's own window, not Studio's Running Devices. Stop ends the instance.
-- Studio's Run installs only this APK: for a new build, run apksim avd install again with it and restart the AVD.
+- Studio's Run puts a new build in the running device. The next Start opens this APK again: run apksim avd install with the new one to change it.
 - Wipe Data erases the app's data at the next Start (as apksim --fresh). Cold Boot and snapshots do nothing here.
 - apksim avd uninstall $name removes it.
 EOF

@@ -68,6 +68,16 @@ final class AdbShell {
   private InputStream keys;
   /** Whether the client closed the stream, for commands that wait (`am instrument -w`). */
   private final java.util.function.BooleanSupplier gone;
+  /** The adb stream this shell answers, or null (a tab's shell, the app's own process). */
+  private AdbServer.Stream stream;
+  /** The command being run: its line, its place in it, and whether its output goes to a file. */
+  private String line;
+  private int index;
+  private boolean redirected;
+  /** The file the command's output goes to, or null. */
+  private java.nio.channels.FileChannel file;
+  /** Set for a `logcat` the last instance began (Updates): only what is logged from this process's start on. */
+  private boolean goingOn;
 
   AdbShell(OutputStream out) {
     this(out, InputStream.nullInputStream(), () -> false);
@@ -81,10 +91,34 @@ final class AdbShell {
 
   // ---------------------------------------------------------------- entry points
 
+  AdbShell on(AdbServer.Stream stream) {
+    this.stream = stream;
+    return this;
+  }
+
   /** Runs one command line, as `adb shell CMD` does. */
   int run(String line) throws Exception {
+    return run(line, 0);
+  }
+
+  /** {@link #run(String)}, or the rest of the line the last instance began when [at] is not null (Updates). */
+  int run(String line, AdbServer.At at) throws Exception {
+    if (at == null) return run(line, 0);
+    cwd = at.cwd();
+    goingOn = at.answer() == null;
+    return run(at.line(), at.index());
+  }
+
+  private int run(String line, int from) throws Exception {
     int status = 0;
-    for (Command c : parse(line)) {
+    List<Command> commands = parse(line);
+    for (int i = from; i < commands.size(); i++, goingOn = false) {
+      Command c = commands.get(i);
+      this.line = line;
+      index = i;
+      redirected = c.redirect != null;
+      file = null;
+      if (stream != null) stream.at = null;
       if (c.after.equals("&&") && status != 0 || c.after.equals("||") && status == 0) continue;
       if (c.args.isEmpty()) continue;
       if (c.args.contains("|")) {
@@ -102,8 +136,9 @@ final class AdbShell {
           status = 1;
           continue;
         } else {
-          out = Files.newOutputStream(p, StandardOpenOption.CREATE, StandardOpenOption.WRITE,
-              c.append ? StandardOpenOption.APPEND : StandardOpenOption.TRUNCATE_EXISTING);
+          file = java.nio.channels.FileChannel.open(p, StandardOpenOption.CREATE, StandardOpenOption.WRITE,
+              c.append || goingOn ? StandardOpenOption.APPEND : StandardOpenOption.TRUNCATE_EXISTING);
+          out = java.nio.channels.Channels.newOutputStream(file);
         }
       }
       try {
@@ -225,7 +260,7 @@ final class AdbShell {
   }
 
   /** `adb shell` with no command: a prompt that echoes, as a terminal would, since the client sends raw keys. */
-  void interactive(InputStream in) throws Exception {
+  void interactive(InputStream in, AdbServer.At at) throws Exception {
     interactive = true;
     keys = in;
     OutputStream terminal = out;
@@ -237,7 +272,13 @@ final class AdbShell {
       }
     };
     StringBuilder line = new StringBuilder();
-    prompt();
+    if (at != null && at.line() == null) {
+      cwd = at.cwd();  // the last instance's shell, waiting at the prompt it printed
+      stream.at = at;
+    } else {
+      if (at != null) run(at.line(), at);
+      prompt();
+    }
     int b;
     while ((b = in.read()) != -1) {
       if (b == '\r' || b == '\n') {
@@ -276,6 +317,7 @@ final class AdbShell {
   private void prompt() throws IOException {
     print("apksim:" + cwd + " # ");
     out.flush();
+    stream.at = new AdbServer.At(null, 0, cwd, null);
   }
 
   // ---------------------------------------------------------------- parsing
@@ -762,8 +804,33 @@ final class AdbShell {
   private static final Map<Integer, Path> SESSIONS = new ConcurrentHashMap<>();
   private static final AtomicInteger SESSION_IDS = new AtomicInteger(1000);
 
-  /** The sessions made with -g (`adb install -g`). */
-  private static final java.util.Set<Integer> GRANTING = java.util.concurrent.ConcurrentHashMap.newKeySet();
+  /** What each was made with (`-g`, `-d`, `-p PKG`). */
+  private static final Map<Integer, List<String>> SESSION_OPTIONS = new ConcurrentHashMap<>();
+  /** This command's own copy of the APKs, or null: deleted here when the install restarts the process. */
+  private Path received;
+
+  /**
+   * Installs a package's APKs with pm's options [a], and returns pm's answer. Another build of the running app restarts
+   * the instance (Updates), which answers for this one and goes on with the command line after it.
+   */
+  private String install(List<Path> apks, List<String> a) throws Exception {
+    String r = Packages.install(apks, a.contains("-p"));
+    if (r != null) return r;
+    if (stream == null) return Updates.failure("only adb puts another build in place, not a shell in the app or a page");
+    boolean told = redirected;
+    long before = file == null ? 0 : file.size();
+    String failure = Updates.install(apks, a, () -> {
+      if (told) print("Success\n");  // into its file, which this process has open
+      out.flush();
+      if (received != null) Storage.deleteTree(received);
+      boolean last = index + 1 >= parse(line).size();
+      stream.at = new AdbServer.At(last ? "" : line, index + 1, cwd, told ? "" : "Success\n");
+      return null;
+    });
+    stream.at = null;
+    if (file != null) file.truncate(before);  // no restart: the Success is not true
+    return failure;
+  }
 
   /** -g, alone or as adb passes it on: `pm install -r -t -g`. */
   private static boolean grantsAll(List<String> args) {
@@ -1212,6 +1279,7 @@ final class AdbShell {
         if (size >= 0) {
           file = Files.createTempFile("adb-install", ".apk");
           temp = true;
+          received = file;
           receive(file, size);
         } else {
           file = path == null ? null : Paths.host(path, cwd);
@@ -1221,7 +1289,7 @@ final class AdbShell {
           }
         }
         try {
-          String r = Packages.install(file);
+          String r = install(List.of(file), a);
           if (grant && r.equals("Success")) grantRuntime(file);
           print(r + "\n");
           return r.equals("Success") ? 0 : 1;
@@ -1233,7 +1301,7 @@ final class AdbShell {
         int id = SESSION_IDS.incrementAndGet();
         Path dir = Files.createTempDirectory("adb-session");
         SESSIONS.put(id, dir);
-        if (grantsAll(a)) GRANTING.add(id);
+        SESSION_OPTIONS.put(id, List.copyOf(a));
         print("Success: created install session [" + id + "]\n");
         return 0;
       }
@@ -1274,8 +1342,10 @@ final class AdbShell {
         }
         try (Stream<Path> files = Files.list(dir)) {
           List<Path> apks = files.sorted().toList();
-          String r = apks.size() == 1 ? Packages.install(apks.get(0)) : Packages.installSplits(apks);
-          if (GRANTING.remove(Integer.valueOf(a.get(1))) && r.equals("Success")) grantRuntime(apks.get(0));
+          List<String> options = SESSION_OPTIONS.remove(Integer.valueOf(a.get(1)));
+          received = dir;
+          String r = install(apks, options);
+          if (grantsAll(options) && r.equals("Success")) grantRuntime(apks.get(0));
           print(r + "\n");
           return r.equals("Success") ? 0 : 1;
         } finally {
@@ -1286,7 +1356,7 @@ final class AdbShell {
         Path dir = a.size() > 1 ? SESSIONS.remove(Integer.parseInt(a.get(1))) : null;
         if (dir != null) {
           Storage.deleteTree(dir);
-          GRANTING.remove(Integer.valueOf(a.get(1)));
+          SESSION_OPTIONS.remove(Integer.valueOf(a.get(1)));
         }
         print("Success\n");
         return 0;
@@ -1376,7 +1446,7 @@ final class AdbShell {
           }
         }
         if (apks.isEmpty()) return usage("pm install-multiple APK...");
-        String r = apks.size() == 1 ? Packages.install(apks.get(0)) : Packages.installSplits(apks);
+        String r = install(apks, a);
         if (grantsAll(a) && r.equals("Success")) grantRuntime(apks.get(0));
         print(r + "\n");
         return r.equals("Success") ? 0 : 1;
@@ -1723,6 +1793,11 @@ final class AdbShell {
         return 1;
       }
     }
+    if (goingOn) {
+      tail = -1;
+      sinceNanos = Long.MIN_VALUE;
+    }
+    if (!dump && stream != null) stream.at = new AdbServer.At(line, index, cwd, null);
     long pid = AdbLog.pid();
     int uid = appUid();
     long from = tail >= 0 ? Math.max(0, AdbLog.next() - tail) : 0;

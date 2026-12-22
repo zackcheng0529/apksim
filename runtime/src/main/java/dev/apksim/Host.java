@@ -186,6 +186,7 @@ public class Host {
     mainThread = Thread.currentThread();
     Timing.mark("framework-ready");
     AdbServer.frameworkReady();
+    Updates.rememberRunning();
     ThreadQos.ui();
     RuntimeEnvironment.setQualifiers(System.getProperty("apksim.qualifiers"));
     Device.configured = true;
