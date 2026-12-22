@@ -290,6 +290,32 @@ public final class DexFile {
     }
   }
 
+  /** Whether the file has a string that starts with {@code prefix}, which is ASCII: a binary search, as strings are sorted. */
+  public boolean hasStringStarting(String prefix) {
+    int lo = 0;
+    int hi = stringIdsSize - 1;
+    while (lo <= hi) {
+      int mid = (lo + hi) >>> 1;
+      int c = compareStart(mid, prefix);
+      if (c < 0) lo = mid + 1; else if (c > 0) hi = mid - 1; else return true;
+    }
+    return false;
+  }
+
+  /** Compares the start of string {@code idx} with {@code prefix} by UTF-16 values: 0 if the string starts with it. */
+  private int compareStart(int idx, String prefix) {
+    int p = i32(stringIds + idx * 4);
+    while (d.get(p++) < 0) {
+      // Skip the ULEB128 length.
+    }
+    for (int i = 0; i < prefix.length(); i++) {
+      int a = d.get(p + i) & 0xff;
+      if (a == 0xc0) a = 0; // U+0000 is written C0 80; every other character past ASCII has a lead byte above ASCII.
+      if (a != prefix.charAt(i)) return a < prefix.charAt(i) ? -1 : 1;
+    }
+    return 0;
+  }
+
   public String className(int classDefIdx) {
     return type(i32(classDefOffset(classDefIdx)));
   }

@@ -76,7 +76,7 @@ public final class ClassTranslator implements Opcodes {
 
   /**
    * When {@code stripKotlinMetadata} is true, omits {@code @kotlin.Metadata} runtime annotations (typically 15-20% of
-   * translated class bytes, unused when the APK does not bundle kotlin-reflect).
+   * translated class bytes, unused when nothing in the app reads them: AppClasses.readsKotlinMetadata).
    */
   public ClassTranslator(DexFile dex, int classDefIdx, Predicate<String> isInterface, Hierarchy hierarchy, Consumer<String> refSink,
       boolean stripKotlinMetadata) {

@@ -4,7 +4,7 @@
 # the app is not run; a test run after it translates nothing; a damaged pack is reported once by a test run and filled again, and a
 # killed save's temporary file goes;
 # a suite is listed although a process that holds the folder's locks never lets go; instrument.py --workers fills an empty
-# cache in its first worker; and of test processes that start
+# cache in its first worker; a test run's packs keep the Kotlin metadata; and of test processes that start
 # together on an empty cache, none loses what another saved.
 #   scripts/class-cache-fill-check.sh STATE APP.apk TEST.apk APKSIM
 # STATE is a state folder whose cache/classes it moves aside and puts back (in the Linux image /opt/apksim/work, with
@@ -33,6 +33,7 @@ wait $P2 || fail "the second fill's status"
 DEX="$(python3 -c 'import re, sys, zipfile
 print(sum(bool(re.fullmatch(r"classes\d*\.dex", n)) for a in sys.argv[1:] for n in zipfile.ZipFile(a).namelist()))' "$APP" "$TEST")"
 PACKS="$(find "$CLASSES" -name '*.pack' | wc -l | tr -d ' ')"
+[[ -z "$(find "$CLASSES" -path '*-nokm/*.pack')" ]] || fail "packs without the Kotlin metadata a test run keeps (AppClasses)"
 [[ "$PACKS" -gt 0 && "$PACKS" -le "$DEX" ]] || fail "$PACKS packs for $DEX DEX files"  # (the same DEX file in both APKs: one pack)
 ls -d "$STATE"/cache/data/* > "$OUT/data.after" 2>/dev/null || true
 cmp -s "$OUT/data.before" "$OUT/data.after" || fail "a fill made app data"

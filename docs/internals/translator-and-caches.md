@@ -277,22 +277,6 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   inline mock is made but its stubs answer null, whatever the translator does. `translate-all.java`: the test app and a
   large app (96,916 classes) identical; in test APKs
   only the advice classes (MockK's three, Mockito's `MockMethodAdvice` and two nested ones).
-- **Kotlin's metadata** (`AppClasses.shouldStripKotlinMetadata`, `ClassTranslator`'s `stripKotlinMetadata`): a launch
-  leaves out `@kotlin.Metadata` (15-20% of a Kotlin class's annotations, read only through reflection) unless the APK
-  brings kotlin-reflect, Moshi's `KotlinJsonAdapterFactory` or Jackson's `KotlinModule`; `-Dapksim.stripKotlinMetadata=false`
-  keeps it. Classes translated without it are cached apart (`ClassCache.open`'s `-nokm` suffix), and DEX files the
-  app loads at run time follow the app's choice. A test process (`--instrument`, and `ApkAot`'s cache for a pair of
-  APKs, `AppClasses.forTestHints`, whose classes such a process loads) keeps it for every APK whatever they bring, as a
-  device does: the decision used to look at the app APK (and a test APK's target) only, so when only the test APK had
-  kotlin-reflect (MockK brings it), MockK read an app's suspend function as a Java method ending in an ordinary
-  argument, matched the continuation with `eq` and found no answer (`MockKException: no answer found ... eq(continuation
-  {})`). Keeping it for test runs rather than when the test APK has kotlin-reflect covers what reads it without
-  kotlin-reflect too (Moshi's `ClassJsonAdapter` refuses a class with it, a test may ask for it). A test run of an app
-  without kotlin-reflect now uses the cache without the suffix, not the launches'. `MockkTest.aSuspendFunctionOfTheAppIsStubbed`
-  and `theAppsClassesKeepKotlinMetadata` (the app's `Greeter`): both failed before, pass now and on an API 36
-  emulator, and pass on the pair's startup cache (`APKSIM_TEST_AOT=1`), whose app classes carry the annotation where
-  the launch cache's do not. Not done: a launch still leaves it out for a library outside the list that reads it without kotlin-reflect
-  (Moshi's reflective adapter, kotlinx-metadata-jvm).
 - **Super calls to an interface's default**: HotSpot takes an `invokespecial` of an interface method only through a
   direct superinterface of the caller; ART's invoke-super naming an interface runs that interface's default
   (`FindVirtualMethodForInterfaceSuper` on the named interface) whatever the path to it. R8 leaves calls naming an
@@ -398,6 +382,44 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   only on the first launch of a build. Known and not handled by the translator: a static initializer that loops over
   its own class's static fields runs each access through HotSpot's resolution path (launch.md "Static initializers
   that loop over their own fields"); caching such reads in locals is sound only between calls.
+
+## Kotlin's metadata
+A launch leaves `@kotlin.Metadata` out of an app that does not read it (`AppClasses.shouldStripKotlinMetadata`; 15-20% of
+the translated bytes of a build that is not minified; packs without it are in a `-nokm` folder of their own, and DEX files
+the app loads at run time follow the app's choice). `AppClasses.readsKotlinMetadata` tells, from all the app's DEX files as
+they are opened, and one sign is enough:
+- **A library's class by its name**: kotlin-reflect, Moshi's and Jackson's Kotlin modules, kotlin-metadata-jvm. In a
+  minified app these have other names: in an Expo app with R8, `KClass.primaryConstructor` was null for every enum and a
+  screen with a video player stayed blank (issue 1162).
+- **The string `kotlin.Metadata`**, which R8 does not change: kotlin-reflect compares the names of a class's annotations with it
+  (`JvmAnnotationNames.METADATA_FQ_NAME`), and Moshi looks the class up by it, also without its Kotlin module (it refuses
+  a Kotlin class no adapter takes, by the annotation). So an app with plain Moshi keeps the annotation now, minified or
+  not. Of about 50 public APKs, the five with kotlin-reflect have the string and no other.
+- **R8's marker**, the string `~~R8{...}`: R8 removes the annotation itself, from every class unless a rule keeps
+  `kotlin.Metadata`, and then from those no rule keeps (`KotlinMetadataEnqueuerExtension.done`). What is left was asked
+  for, and code that names the annotation's class (a renamed kotlin-metadata-jvm, the app's own) has no string to go
+  by. It costs little: 3% of the translated bytes of Markor, whose rules keep it on 1,902 of 8,986 classes and which never reads
+  it; most minified apps have none.
+
+Each is a binary search in a DEX file's sorted tables. `-Dapksim.stripKotlinMetadata=false` always keeps the annotation.
+`scripts/kotlin-reflect-check.sh` covers R8's marker, the string and kotlin-metadata-jvm's two names; no check has
+kotlin-reflect, Moshi's or Jackson's module under its own name.
+
+**A test process** (`--instrument`, and `ApkAot`'s cache for a pair of APKs, `AppClasses.forTestHints`, whose classes such a
+process loads) keeps it for every APK whatever they bring, as a device does. The decision used to look at the app APK (and
+a test APK's target) only, so when only the test APK had kotlin-reflect (MockK brings it), MockK read an app's suspend
+function as a Java method ending in an ordinary argument, matched the continuation with `eq` and found no answer
+(`MockKException: no answer found ... eq(continuation {})`). Keeping it for test runs rather than when the test APK has
+kotlin-reflect covers what reads it without kotlin-reflect too (Moshi's `ClassJsonAdapter` refuses a class with it, a test
+may ask for it). A test run of an app that does not read it uses the cache without the suffix, not the launches'.
+`MockkTest.aSuspendFunctionOfTheAppIsStubbed` and `theAppsClassesKeepKotlinMetadata` (the app's `Greeter`): both failed
+before, pass now and on an API 36 emulator, and pass on the pair's startup cache (`APKSIM_TEST_AOT=1`), whose app classes
+carry the annotation where the launch cache's do not. `scripts/class-cache-fill-check.sh` checks that `--prepare` for
+a test run fills no `-nokm` folder.
+
+Not done, each a launch without the annotation where a device has it: an app that is not minified and reads it only in its
+own code, by the class (`Metadata::class.java`); an app without a sign of it that loads code with kotlin-reflect at run
+time. The property helps in both.
 
 ## The runtime's libraries
 An app's classes are on the same class path as the runtime's (`AppClasses` appends an `apksim:` URL to the system

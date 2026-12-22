@@ -633,21 +633,44 @@ final class AppClasses {
     return false;
   }
 
-  private boolean usesKotlinReflect() {
+  /** Whether one of the DEX files has a string that starts with {@code prefix} (ASCII). */
+  private boolean hasStringInDexes(String prefix) {
+    for (DexFile dex : dexes) {
+      if (dex.hasStringStarting(prefix)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Whether the app may read the {@code @kotlin.Metadata} of its classes at run time. A minified app's library classes
+   * have other names (issue 1162: kotlin-reflect's ReflectionFactoryImpl was "kx"), so by what R8 leaves:
+   * <ul>
+   * <li>The annotation's name as a string: kotlin-reflect compares each annotation of a class with it, Moshi looks the
+   *     class up by it.
+   * <li>R8's marker. R8 removes the annotation from every class but those the app's rules keep it on, so what is there
+   *     was asked for, and code that names the annotation's class (kotlin-metadata-jvm, the app's own) leaves nothing
+   *     else to go by. An app that keeps none has nothing to leave out.
+   * </ul>
+   */
+  private boolean readsKotlinMetadata() {
     return hasClassInDexes("kotlin/reflect/jvm/internal/ReflectionFactoryImpl")
         || hasClassInDexes("com/squareup/moshi/kotlin/reflect/KotlinJsonAdapterFactory")
-        || hasClassInDexes("com/fasterxml/jackson/module/kotlin/KotlinModule");
+        || hasClassInDexes("com/fasterxml/jackson/module/kotlin/KotlinModule")
+        || hasClassInDexes("kotlin/metadata/jvm/KotlinClassMetadata")
+        || hasClassInDexes("kotlinx/metadata/jvm/KotlinClassMetadata")
+        || hasStringInDexes("kotlin.Metadata")
+        || hasStringInDexes("~~R8{");
   }
 
   /**
    * Whether to leave out the classes' {@code @kotlin.Metadata} (it is read only through reflection, and is 15-20% of a
-   * Kotlin class's annotations): in a launch, when the APK brings nothing known to read it. A test process keeps it
+   * Kotlin class's annotations): in a launch, when nothing in the APK shows that it reads it. A test process keeps it
    * whatever the APKs bring, as a device does: its test APK reflects on the app's classes with libraries the app does
    * not have (MockK brings kotlin-reflect and tells a suspend function by it), and a test may ask for it itself.
    */
   private boolean shouldStripKotlinMetadata() {
     if ("false".equals(System.getProperty("apksim.stripKotlinMetadata"))) return false;
-    return !forTests && !usesKotlinReflect();
+    return !forTests && !readsKotlinMetadata();
   }
 
   /** Single-pass scan of the APK's ZIP central directory for all classes*.dex entries, or null for zip64. */
