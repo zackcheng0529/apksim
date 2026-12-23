@@ -861,4 +861,31 @@ public class ShadowSimUiAutomation extends ShadowUiAutomation {
       return spec;
     }
   }
+
+  /**
+   * A node lookup with the "uninterruptible" prefetch flag (AccessibilityNodeInfo.getChild(i, strategy) and
+   * getParent(strategy), AccessibilityWindowInfo.getRoot(strategy), API 33): the client then waits for a list of nodes,
+   * which the accessibility service sends once it has prefetched them. Nodes here ask their window directly
+   * (setQueryFromAppProcessEnabled), and that connection drops the prefetch flags and answers with the one node, so the
+   * client read an empty list and every such child was null: a tool that reads the tree this way (the agent-device
+   * snapshot helper) saw only each window's root. Without the flag the client waits for the one node, as getChild(i)
+   * does. Nothing is prefetched either way.
+   */
+  @Implements(className = "android.view.accessibility.AccessibilityInteractionClient", isInAndroidSdk = false)
+  public static class ShadowSimInteractionClient extends org.robolectric.shadows.ShadowBinder {
+    @org.robolectric.annotation.RealObject private Object real;
+
+    @Implementation
+    protected AccessibilityNodeInfo findAccessibilityNodeInfoByAccessibilityId(int connectionId, int accessibilityWindowId,
+        long accessibilityNodeId, boolean bypassCache, int prefetchFlags, android.os.Bundle arguments) {
+      return org.robolectric.shadow.api.Shadow.directlyOn(real, "android.view.accessibility.AccessibilityInteractionClient",
+          "findAccessibilityNodeInfoByAccessibilityId",
+          ReflectionHelpers.ClassParameter.from(int.class, connectionId),
+          ReflectionHelpers.ClassParameter.from(int.class, accessibilityWindowId),
+          ReflectionHelpers.ClassParameter.from(long.class, accessibilityNodeId),
+          ReflectionHelpers.ClassParameter.from(boolean.class, bypassCache),
+          ReflectionHelpers.ClassParameter.from(int.class, prefetchFlags & ~AccessibilityNodeInfo.FLAG_PREFETCH_UNINTERRUPTIBLE),
+          ReflectionHelpers.ClassParameter.from(android.os.Bundle.class, arguments));
+    }
+  }
 }

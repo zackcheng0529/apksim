@@ -53,8 +53,17 @@ battery). The ports are on loopback only, whatever `--control-bind` says. `scrip
 Tools that run an on-device server, such as the Android CLI's `android layout`, `input` and `screen capture`, work too.
 `scripts/adb-check.py` checks all of this.
 
-**Not supported:** other apps alongside the running one, installing a new build or new splits into a running instance (relaunch with them), `am force-stop`, `jdwp` (use `--debug`), and
-interactive shell v2 or separate stderr.
+**A test harness written for the emulator** can stop, clear and reinstall the app without the device going away for
+more than a launch: `adb shell am force-stop PKG` closes every activity and the instance waits for the next `am start`
+(it stays one process: the app's statics are kept), `adb shell pm clear PKG` launches the instance again with the app's
+data emptied, and `adb install -r` of another build launches it again on that build with its data (a cold launch only:
+`APKSIM_STANDBY=0`). After the last two the app is stopped until it is started, as on a device. `--adb emulator:N`
+takes console port N and adb port N + 1 when the harness has a port range of its own. The shell returns exit statuses
+(`adb shell test -e FILE`), and `screenrecord FILE & echo $!` runs as a job that `kill -2` ends.
+`scripts/adb-harness-check.py` checks it.
+
+**Not supported:** other apps alongside the running one, new splits into a running instance (relaunch with them),
+`adb uninstall` of the running app, pipes inside `adb shell`, `jdwp` (use `--debug`), and a separate stderr.
 
 ## In Android Studio's Device Manager
 

@@ -69,8 +69,83 @@ final class AdbShell {
   /** Whether the client closed the stream, for commands that wait (`am instrument -w`). */
   private final java.util.function.BooleanSupplier gone;
 
+  /** The process id of the last background job this line started (`$!`); -1 before the first. */
+  private int lastJob = -1;
+
   AdbShell(OutputStream out) {
     this(out, InputStream.nullInputStream(), () -> false);
+  }
+
+  /**
+   * Background jobs: `screenrecord FILE &` runs on a thread of its own and has a process id, which `$!` gives, `kill`
+   * takes (any signal ends the recording and saves the file, as SIGINT does on a device), `ps -A -o pid=` lists and
+   * /proc/PID/stat and /proc/PID/cmdline describe (`test -d`, `cat`). A tool that records for a whole test starts the
+   * recorder this way, checks that the process is its own by those two files, and stops it with `kill -2` (the
+   * agent-device engine). Other commands ended by `&` still run in turn, as before: their output belongs to the
+   * stream that started them (`am instrument -w ... &`).
+   */
+  static final class Jobs {
+    private Jobs() {}
+
+    record Job(int pid, List<String> argv, long startTicks, java.util.concurrent.atomic.AtomicBoolean ended, Thread thread) {}
+
+    private static final Map<Integer, Job> ALL = new ConcurrentHashMap<>();
+    private static final AtomicInteger NEXT = new AtomicInteger(21000);
+
+    static int start(List<String> argv, String cwd) {
+      int pid = NEXT.incrementAndGet();
+      java.util.concurrent.atomic.AtomicBoolean ended = new java.util.concurrent.atomic.AtomicBoolean();
+      List<String> args = List.copyOf(argv);
+      Thread t = new Thread(() -> {
+        try {
+          AdbShell shell = new AdbShell(OutputStream.nullOutputStream(), InputStream.nullInputStream(), ended::get);
+          shell.cwd = cwd;
+          shell.exec(new ArrayList<>(args));
+        } catch (Exception e) {
+          System.err.println("[apksim] adb shell job " + pid + " (" + String.join(" ", args) + "): " + e);
+        } finally {
+          ALL.remove(pid);
+        }
+      }, "apksim-adb-job-" + pid);
+      t.setDaemon(true);
+      // 100 ticks a second since boot, as the kernel counts a process's start.
+      ALL.put(pid, new Job(pid, args, System.nanoTime() / 10_000_000L, ended, t));
+      t.start();
+      return pid;
+    }
+
+    static Job get(String pid) {
+      try {
+        return ALL.get(Integer.parseInt(pid));
+      } catch (NumberFormatException e) {
+        return null;
+      }
+    }
+
+    static java.util.Collection<Job> all() {
+      return ALL.values();
+    }
+
+    /** /proc/PID or /proc/PID/FILE of a job: the job, else null. */
+    static Job ofProc(String path) {
+      java.util.regex.Matcher m = PROC.matcher(path);
+      return m.matches() ? get(m.group(1)) : null;
+    }
+
+    private static final Pattern PROC = Pattern.compile("/proc/(\\d+)(?:/(stat|cmdline))?/?");
+
+    /** What `cat` prints for /proc/PID/stat or /proc/PID/cmdline of a job; null for another path. */
+    static byte[] procFile(String path) {
+      java.util.regex.Matcher m = PROC.matcher(path);
+      if (!m.matches() || m.group(2) == null) return null;
+      Job j = get(m.group(1));
+      if (j == null) return null;
+      if (m.group(2).equals("cmdline")) return (String.join("\0", j.argv) + "\0").getBytes(StandardCharsets.UTF_8);
+      // The kernel's 52 fields; field 22 is the start time, which tells this process from a later one with its id.
+      StringBuilder s = new StringBuilder(j.pid + " (" + j.argv.get(0) + ") S 1 " + j.pid + " " + j.pid + " 0 -1 4194304");
+      for (int f = 10; f <= 52; f++) s.append(' ').append(f == 18 ? "20" : f == 20 ? "1" : f == 22 ? String.valueOf(j.startTicks) : "0");
+      return s.append('\n').toString().getBytes(StandardCharsets.UTF_8);
+    }
   }
 
   AdbShell(OutputStream out, InputStream in, java.util.function.BooleanSupplier gone) {
@@ -87,6 +162,12 @@ final class AdbShell {
     for (Command c : parse(line)) {
       if (c.after.equals("&&") && status != 0 || c.after.equals("||") && status == 0) continue;
       if (c.args.isEmpty()) continue;
+      c.args.replaceAll(w -> w.equals("$!") ? (lastJob < 0 ? "" : String.valueOf(lastJob)) : w);
+      if (c.background && c.args.get(0).equals("screenrecord")) {
+        lastJob = Jobs.start(c.args, cwd);
+        status = 0;
+        continue;
+      }
       if (c.args.contains("|")) {
         print("apksim shell: pipes are not supported; pipe on the Mac instead (adb shell CMD | grep ...)\n");
         status = 1;
@@ -285,6 +366,8 @@ final class AdbShell {
     String after = ";";  // the operator before this command
     String redirect;
     boolean append;
+    /** Ended by a lone `&`. */
+    boolean background;
   }
 
   /** Splits a line into commands at unquoted ; & && ||, with '' "" and \ quoting, and > / >> redirections. */
@@ -329,9 +412,10 @@ final class AdbShell {
           }
         }
         if (end) {
+          boolean doubled = i + 1 < line.length() && line.charAt(i + 1) == ch;
+          c.background = ch == '&' && !doubled;
           cmds.add(c);
           c = new Command();
-          boolean doubled = i + 1 < line.length() && line.charAt(i + 1) == ch;
           if ((ch == '&' || ch == '|') && doubled) {
             c.after = ch == '&' ? "&&" : "||";
             i++;
@@ -486,16 +570,27 @@ final class AdbShell {
         }
       }
       case "pidof" -> {
-        if (args.contains(pkg())) {
+        if (args.contains(pkg()) && !Host.appStopped) {
           print(ProcessHandle.current().pid() + "\n");
           return 0;
         }
         return 1;
       }
       case "ps" -> {
+        // `ps -A -o pid=` (toybox: a column with an empty title, no header line): the ids only.
+        int o = args.indexOf("-o");
+        if (o >= 0 && o + 1 < args.size() && args.get(o + 1).matches("(pid|PID)=?")) {
+          if (!args.get(o + 1).endsWith("=")) print("  PID\n");
+          print(String.format("%5d%n", ProcessHandle.current().pid()));
+          for (Jobs.Job j : Jobs.all()) print(String.format("%5d%n", j.pid()));
+          return 0;
+        }
         print("USER            PID   PPID     VSZ    RSS WCHAN            ADDR S NAME\n");
         long rss = Runtime.getRuntime().totalMemory() >> 10;
         print(String.format("u0_a100      %6d      1       0 %6d 0                   0 S %s%n", ProcessHandle.current().pid(), rss, pkg()));
+        for (Jobs.Job j : Jobs.all()) {
+          print(String.format("shell        %6d      1       0      0 0                   0 S %s%n", j.pid(), j.argv().get(0)));
+        }
         return 0;
       }
       case "ls" -> {
@@ -504,6 +599,11 @@ final class AdbShell {
       case "cat" -> {
         int status = 0;
         for (String f : args) {
+          byte[] proc = Jobs.procFile(Paths.normalize(f, cwd));
+          if (proc != null) {
+            out.write(proc);
+            continue;
+          }
           Path p = Paths.host(f, cwd);
           if (p == null || !Files.isRegularFile(p)) {
             print("cat: " + f + ": No such file or directory\n");
@@ -513,6 +613,40 @@ final class AdbShell {
           }
         }
         return status;
+      }
+      case "test", "[" -> {
+        List<String> w = new ArrayList<>(args);
+        if (cmd.equals("[") && !w.isEmpty() && w.get(w.size() - 1).equals("]")) w.remove(w.size() - 1);
+        return test(w) ? 0 : 1;
+      }
+      case "printf" -> {
+        if (args.isEmpty()) return usage("printf FORMAT [ARGUMENT...]");
+        print(printf(args.get(0), args.subList(1, args.size())));
+        return 0;
+      }
+      case "mv" -> {
+        List<String> files = new ArrayList<>(args);
+        files.removeIf(o -> o.startsWith("-") && o.length() > 1);
+        if (files.size() != 2) return usage("mv [-f] SOURCE DEST");
+        Path from = Paths.host(files.get(0), cwd);
+        Path to = Paths.host(files.get(1), cwd);
+        if (from == null || !Files.exists(from)) {
+          print("mv: bad '" + files.get(0) + "': No such file or directory\n");
+          return 1;
+        }
+        if (to == null) {
+          print("mv: '" + files.get(1) + "': Read-only file system\n");
+          return 1;
+        }
+        if (Files.isDirectory(to)) to = to.resolve(from.getFileName());
+        Files.move(from, to, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        return 0;
+      }
+      case "stat" -> {
+        return stat(args);
+      }
+      case "kill" -> {
+        return kill(args);
       }
       case "rm" -> {
         return rm(args);
@@ -920,9 +1054,22 @@ final class AdbShell {
       case "instrument" -> {
         return instrument(a.subList(1, a.size()));
       }
-      case "force-stop", "kill", "kill-all", "stop-app" -> {
-        // The app is this process, so stopping it would end the device too.
-        print("apksim: " + op + " is not supported: the app is this process (quit it with `adb shell apksim quit`)\n");
+      case "force-stop", "stop-app" -> {
+        // The app is this process and the device: its activities go, and the device goes on answering (Host.stopApp).
+        // Any other package (a tool's helper APK) has no process here: stopped already.
+        String target = a.get(a.size() - 1);
+        if (a.size() < 2 || target.startsWith("-")) return usage("am " + op + " PACKAGE");
+        if (target.equals(pkg()) && !TestActivities.testRun()) {
+          String r = control("stop-app");
+          if (!r.equals("ok")) {
+            print("Error: " + r + "\n");
+            return 1;
+          }
+        }
+        return 0;
+      }
+      case "kill", "kill-all" -> {
+        // Only a background process is killed by these, and the app's is the device's.
         return 0;
       }
       case "get-current-user" -> {
@@ -1183,6 +1330,13 @@ final class AdbShell {
         print("Error: unknown list type '" + what + "'\n");
         return 1;
       }
+      case "has-feature" -> {
+        // cmd package has-feature NAME [VERSION]: `true` or `false`, and the exit status says the same.
+        if (a.size() < 2) return usage("pm has-feature NAME");
+        boolean has = onMain(SystemFeatures::present).contains(a.get(1));
+        print(has + "\n");
+        return has ? 0 : 1;
+      }
       case "path" -> {
         if (a.size() > 1 && a.get(a.size() - 1).equals(pkg)) {
           print("package:" + apk + "\n");
@@ -1354,10 +1508,21 @@ final class AdbShell {
       }
       case "clear" -> {
         // A device kills the app's process and deletes its data, and the device stays up. Here the instance is both
-        // the process and the device, and the app's open files (databases) would outlive a delete underneath it.
-        print("Failed: APKSIM_RUNNING: the app's data is in use by this instance; relaunch it with --fresh, or quit it and"
-            + " run scripts/ctl.py erase " + pkg + "\n");
-        return 1;
+        // and the app's open files would outlive a delete underneath it: it is launched again with its data emptied,
+        // stopped (Restarts.clearData), and the adb device is away for the length of a launch.
+        String which = a.get(a.size() - 1);
+        if (!which.equals(pkg)) {
+          print(Packages.installed(which) ? "Success\n" : "Failed\n");
+          return Packages.installed(which) ? 0 : 1;
+        }
+        String why = Restarts.clearData(500);
+        if (why != null) {
+          print("Failed: APKSIM_RUNNING: the app's data is in use by this instance (" + why + "); relaunch it with --fresh,"
+              + " or quit it and run scripts/ctl.py erase " + pkg + "\n");
+          return 1;
+        }
+        print("Success\n");
+        return 0;
       }
       case "install-multiple" -> {
         // pm install-multiple [-r -t ...] PATH... (APKs already on the device): one session's worth.
@@ -2350,6 +2515,171 @@ final class AdbShell {
 
   private static String rwx(int bits) {
     return ((bits & 4) != 0 ? "r" : "-") + ((bits & 2) != 0 ? "w" : "-") + ((bits & 1) != 0 ? "x" : "-");
+  }
+
+  /** `test` and `[`: files (-e -f -d -s -r -w -x), strings (-n -z = !=), whole numbers (-eq -ne -lt -le -gt -ge) and `!`. */
+  private boolean test(List<String> w) throws IOException {
+    if (w.isEmpty()) return false;
+    if (w.get(0).equals("!")) return !test(w.subList(1, w.size()));
+    if (w.size() == 1) return !w.get(0).isEmpty();
+    if (w.size() == 2) {
+      String v = w.get(1);
+      switch (w.get(0)) {
+        case "-n" -> {
+          return !v.isEmpty();
+        }
+        case "-z" -> {
+          return v.isEmpty();
+        }
+        case "-e", "-f", "-d", "-s", "-r", "-w", "-x" -> {
+          String dev = Paths.normalize(v, cwd);
+          if (Jobs.ofProc(dev) != null) {
+            boolean dir = !dev.matches(".*/(stat|cmdline)");
+            return switch (w.get(0)) {
+              case "-d" -> dir;
+              case "-f", "-s" -> !dir;
+              default -> true;
+            };
+          }
+          Path p = Paths.host(dev, "/");
+          boolean exists = p != null && Files.exists(p);
+          return switch (w.get(0)) {
+            case "-e", "-r", "-w", "-x" -> exists || Paths.isDir(dev);
+            case "-d" -> exists ? Files.isDirectory(p) : Paths.isDir(dev);
+            case "-f" -> exists && Files.isRegularFile(p);
+            default -> exists && Files.isRegularFile(p) && Files.size(p) > 0;
+          };
+        }
+        default -> {
+          return false;
+        }
+      }
+    }
+    if (w.size() == 3) {
+      String a = w.get(0);
+      String b = w.get(2);
+      switch (w.get(1)) {
+        case "=", "==" -> {
+          return a.equals(b);
+        }
+        case "!=" -> {
+          return !a.equals(b);
+        }
+        case "-eq", "-ne", "-lt", "-le", "-gt", "-ge" -> {
+          try {
+            long x = Long.parseLong(a.trim());
+            long y = Long.parseLong(b.trim());
+            return switch (w.get(1)) {
+              case "-eq" -> x == y;
+              case "-ne" -> x != y;
+              case "-lt" -> x < y;
+              case "-le" -> x <= y;
+              case "-gt" -> x > y;
+              default -> x >= y;
+            };
+          } catch (NumberFormatException e) {
+            return false;
+          }
+        }
+        default -> {
+          return false;
+        }
+      }
+    }
+    return false;
+  }
+
+  /** printf's %s %d %c %% and the escapes \n \t \r \\ \0; the format is used again while arguments are left. */
+  static String printf(String format, List<String> args) {
+    StringBuilder s = new StringBuilder();
+    int next = 0;
+    do {
+      int used = next;
+      for (int i = 0; i < format.length(); i++) {
+        char ch = format.charAt(i);
+        if (ch == '\\' && i + 1 < format.length()) {
+          char e = format.charAt(++i);
+          s.append(switch (e) {
+            case 'n' -> "\n";
+            case 't' -> "\t";
+            case 'r' -> "\r";
+            case '0' -> "\0";
+            case '\\' -> "\\";
+            default -> "\\" + e;
+          });
+        } else if (ch == '%' && i + 1 < format.length()) {
+          char e = format.charAt(++i);
+          if (e == '%') {
+            s.append('%');
+          } else if (e == 's' || e == 'd' || e == 'c') {
+            String v = next < args.size() ? args.get(next) : e == 'd' ? "0" : "";
+            next++;
+            s.append(e == 'c' ? (v.isEmpty() ? "" : v.substring(0, 1)) : v);
+          } else {
+            s.append('%').append(e);
+          }
+        } else {
+          s.append(ch);
+        }
+      }
+      if (next == used) break;  // a format that takes no argument is printed once
+    } while (next < args.size());
+    return s.toString();
+  }
+
+  /** `stat -c FORMAT FILE...`: %s size, %n name, %Y and %X modification time in seconds, %F kind. */
+  private int stat(List<String> a) throws IOException {
+    String format = null;
+    List<String> files = new ArrayList<>();
+    for (int i = 0; i < a.size(); i++) {
+      if (a.get(i).equals("-c") && i + 1 < a.size()) format = a.get(++i);
+      else if (a.get(i).startsWith("--format=")) format = a.get(i).substring(9);
+      else if (!a.get(i).startsWith("-")) files.add(a.get(i));
+    }
+    if (format == null || files.isEmpty()) return usage("stat -c FORMAT FILE... (%s size, %n name, %Y modified, %F kind)");
+    int status = 0;
+    for (String f : files) {
+      Path p = Paths.host(f, cwd);
+      if (p == null || !Files.exists(p)) {
+        print("stat: '" + f + "': No such file or directory\n");
+        status = 1;
+        continue;
+      }
+      long seconds = Files.getLastModifiedTime(p).toMillis() / 1000;
+      print(format.replace("%s", String.valueOf(Files.isDirectory(p) ? 4096 : Files.size(p))).replace("%n", f)
+          .replace("%Y", String.valueOf(seconds)).replace("%X", String.valueOf(seconds))
+          .replace("%F", Files.isDirectory(p) ? "directory" : "regular file") + "\n");
+    }
+    return status;
+  }
+
+  /** `kill [-SIGNAL] PID...`: a background job ends (signal 0 only asks whether it is there); the app's own process is refused. */
+  private int kill(List<String> a) throws IOException {
+    String signal = "15";
+    int status = 0;
+    boolean any = false;
+    for (int i = 0; i < a.size(); i++) {
+      String w = a.get(i);
+      if (w.equals("-s") && i + 1 < a.size()) {
+        signal = a.get(++i);
+        continue;
+      }
+      if (w.startsWith("-") && w.length() > 1) {
+        signal = w.substring(1);
+        continue;
+      }
+      any = true;
+      Jobs.Job j = Jobs.get(w);
+      if (j == null) {
+        boolean app = w.equals(String.valueOf(ProcessHandle.current().pid()));
+        print("kill: " + w + ": " + (app ? "Operation not permitted (the app is this process: adb shell am force-stop "
+            + pkg() + ", or adb shell apksim quit)" : "No such process") + "\n");
+        status = 1;
+      } else if (!signal.equals("0")) {
+        j.ended().set(true);
+      }
+    }
+    return any ? status : usage("kill [-SIGNAL] PID...");
   }
 
   private int rm(List<String> a) throws IOException {

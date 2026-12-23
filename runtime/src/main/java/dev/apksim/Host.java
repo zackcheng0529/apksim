@@ -257,7 +257,8 @@ public class Host {
           }
           Replay.restoreStack(app, stack, saved, new ArrayList<>());
           restoredTask = restore;
-        } else if (!background) start(System.getProperty("apksim.startActivity"), startIntent());
+        } else if (Restarts.startStopped()) appStopped = true;  // after adb's pm clear or install -r: no activity yet
+        else if (!background) start(System.getProperty("apksim.startActivity"), startIntent());
       } else {
         try {
           replay.restore(app, stack, controls);
@@ -488,7 +489,7 @@ public class Host {
           // The last activity finished. A device's process lingers, and a hand-off that finished first may start the
           // next activity from a posted message or a coroutine: the app runs on for a moment before apksim ends.
           if (emptySince == 0) emptySince = System.nanoTime();
-          if (!background) {
+          if (!background && !appStopped) {
             if (System.nanoTime() - emptySince >= Exits.LINGER_MS * 1_000_000L) break;
             pace(last, false);
             continue;
@@ -514,6 +515,7 @@ public class Host {
           continue;
         }
         emptySince = 0;
+        appStopped = false;
         lastFinished = null;  // only the exit line needs it, once nothing is left
         List<View> roots = rootViews();
         syncWindowPositions(roots);
@@ -947,6 +949,41 @@ public class Host {
    * else the launcher one) started again with no saved state, or with URL the app's activity for that ACTION_VIEW intent. App statics, the
    * Application and data persist. Screenshot tests start every screen this way, so none sees what another left.
    */
+  /**
+   * `adb shell am force-stop PACKAGE` (`stop-app`): every activity finished and destroyed, and the instance stays, with
+   * nothing on screen, until an activity is started (`am start`, `monkey -p`, `restart`): `pidof` finds no process
+   * until then. A device kills the app's process, and the device stays up. Here the instance is both, and the tools
+   * that stop an app (a test engine does before each case) go on talking to the device: a screen recording runs
+   * across the stop, and the next command starts the app. What a killed process loses and this keeps: statics, the
+   * Application, threads, services and alarms. A Flutter app's engine goes with its activity, isolate and sockets
+   * included. `adb shell pm clear` is the one that gives a new process (Restarts.clearData).
+   */
+  private String stopApp() throws Exception {
+    dropActivities("a force-stop");
+    appStopped = true;
+    return "ok";
+  }
+
+  /** True from a force-stop until the next activity starts: the loop keeps the instance, as --no-activity's. */
+  static volatile boolean appStopped;
+
+  /** Finishes and destroys every activity, with what waited on them: `restart`'s first half, and all of a force-stop. */
+  private void dropActivities(String why) throws Exception {
+    while (shadowOf(app).getNextStartedActivity() != null) {
+      // Starts not yet acted on belong to the activities being dropped.
+    }
+    ActivityController<? extends Activity> top = stack.peek();
+    Crashes.app(() -> {
+      if (top != null) top.pause().stop();
+      while (!stack.isEmpty()) destroyActivity(stack.pop());
+    });
+    controls.results().clear();
+    pendingScript.clear();
+    for (AfterInput a; (a = afterInput.poll()) != null; ) a.cmd.finish("error: dropped by " + why);
+    drags.clear();
+    drag = null;
+  }
+
   private String restart(String url) throws Exception {
     String pkg = System.getProperty("apksim.package");
     // Started with no activity (--no-activity), it has none to start again: only a URL names one.
@@ -961,19 +998,7 @@ public class Host {
     }
     String name = intent.getComponent().getClassName();
     if (controls.hidden()) controls.show();
-    while (shadowOf(app).getNextStartedActivity() != null) {
-      // Starts not yet acted on belong to the activities being dropped.
-    }
-    ActivityController<? extends Activity> top = stack.peek();
-    Crashes.app(() -> {
-      if (top != null) top.pause().stop();
-      while (!stack.isEmpty()) destroyActivity(stack.pop());
-    });
-    controls.results().clear();
-    pendingScript.clear();
-    for (AfterInput a; (a = afterInput.poll()) != null; ) a.cmd.finish("error: dropped by a restart");
-    drags.clear();
-    drag = null;
+    dropActivities("a restart");
     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
     // -Dapksim.deps: the old stack's teardown is not the new screen's (docs/crawl-deps-spike.md): a new span begins here.
     if (dev.apksim.dex.Probes.ON) dev.apksim.dex.Probes.command(new String[] {"deps", "reset"});
@@ -1651,6 +1676,7 @@ public class Host {
     // --fresh: start as a just-installed app (as `ctl.py erase` would, but for the slot this instance holds).
     // Not when the app restarted its process (Restarts): it comes back to the data it just wrote.
     boolean fresh = Boolean.getBoolean("apksim.fresh") && !Restarts.restarted();
+    if (Restarts.cleared()) Storage.clearDataDir(data);  // adb's pm clear: the app's data, not the slot's /sdcard
     // --avd-wipe ID: Android Studio's Wipe Data of the AVD this instance is (scripts/avd.sh). Every start passes the last
     // id; a slot whose record is another id still has the data from before the wipe.
     String wipe = System.getProperty("apksim.avdWipe");
@@ -3616,6 +3642,9 @@ public class Host {
       }
       case "restart" -> {
         return restart(a.length > 1 ? a[1] : null);
+      }
+      case "stop-app" -> {
+        return stopApp();
       }
       case "autofill" -> {
         // autofill [on|off]: where the saved sign-in is (Autofill.state); scripts/crawl.py --autofill waits for it before

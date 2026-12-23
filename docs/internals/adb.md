@@ -76,8 +76,8 @@ ground truth (no emulator image was at hand).
 `adb push/pull` (and `ls`) see `/data/data/PKG` = `/data/user/0/PKG` (the app's persistent data folder),
 `/sdcard` = `/storage/emulated/0` (the data slot's external storage, kept across launches: `SlotDevice`; per test in
 test runs) and `/data/local/tmp` (this
-instance's scratch); anything else is refused. `pm clear PKG` fails with a pointer to `--fresh` / `ctl.py erase`
-(here the instance is both the app's process and the device, and the app's open databases would outlive a delete).
+instance's scratch); anything else is refused. `pm clear PKG`, `am force-stop PKG` and `adb install -r` of another
+build of the running app are in "A test harness's emulator" below.
 Tools with an on-device server work (checked with the Android CLI: `android layout`, `input tap|text|scroll|key`,
 `screen capture`): `adb install` (push + `pm install`, or `pm install-create/-write/-commit` as adblib streams it)
 takes an APK that only brings an instrumentation (`Packages`; the running app's own APK again is a no-op, any other
@@ -110,10 +110,63 @@ APKs: `pm path` lists the base and each split, and `adb install-multiple` (adb's
 with several APKs, or `pm install-multiple` of device paths) of the running app answers Success when every APK is the
 one it runs (a split for another ABI, which the launch left out, included), and refuses another build, a split it was
 not launched with, or another app's splits, with the reason (`Packages.installSplits`; `split-fixture-check.sh`).
-Not supported: other apps beside the running one, installing a new build or new splits into a running instance
-(relaunch with them), an instrumentation with splits, `am force-stop`
-(it is this process; `adb shell apksim quit`), `jdwp`, interactive shell_v2 and separate stderr and
-logcat's `--proto`. Bound to loopback, or to the `--control-bind` address (containers). The adb server only discovers emulator ports at its own start, so use `adb connect`, not port 5555, or `--adb emulator`, which tells the server (below).
+Not supported: other apps beside the running one, new splits into a running instance or another build into one that
+was launched warm (relaunch with them), an instrumentation with splits, `jdwp`, a separate stderr (it comes with
+stdout) and logcat's `--proto`. Bound to loopback, or to the `--control-bind` address (containers). The adb server only discovers emulator ports at its own start, so use `adb connect`, not port 5555, or `--adb emulator`, which tells the server (below).
+
+## A test harness's emulator
+A harness written for the Android emulator (a test engine that drives the device over adb, and the scripts round it)
+stops the app before each case, clears or reinstalls it between runs, records the screen as a background job of the
+shell and reads exit statuses. What it needs, found by running such an engine (its adb calls logged through a shim)
+against a Flutter app, and checked by `scripts/adb-harness-check.py APK` on the test app (Mac, by hand):
+
+- **`--adb emulator:N`**: console port N (even) and adb port N + 1, not the first free pair in 5554-5584, for a
+  harness that keeps its own port range and serial. The adb server is told as before (`host:emulator`), which is how
+  a pair it does not scan gets listed; a server started later does not find one beyond 5585. A fixed pair is tried
+  for 3 s (the relaunches below bind what the instance before has just let go).
+- **The shell protocol** (`shell,v2`, now in the CNXN features, so adb's client asks for it): stdout in frames, stdin
+  frames read (an interactive `adb shell` works; a command's stdin is its `pm install -S`), and the exit status, which
+  adb then returns: `adb shell test -e FILE` says whether FILE is there. stderr is not apart. Before, adb's client
+  used the plain `shell:` service and every command ended 0 for it; dadb (Maestro) asked for v2 unprompted and got it.
+- **Shell commands:** `test`/`[` (files `-e -f -d -s -r -w -x`, strings, whole numbers, `!`), `printf` (`%s %d %c
+  %%` and the backslash escapes), `mv [-f]`, `stat -c FORMAT` (`%s %n %Y %X %F`), `kill [-SIG] PID`, `ps -A -o pid=`, and `cmd package
+  has-feature NAME`. One trailing `&` runs a `screenrecord` as a job (`AdbShell.Jobs`): `$!` is its id (from 21001:
+  no process stands behind it), `/proc/ID` is a directory with a `stat` (the comm and field 22, a start time, are
+  what a harness compares to know its own recording) and a `cmdline`, and `kill -2 ID` ends the recording with the
+  file complete, as SIGINT does on a device. `kill` of the app's own pid is refused: `am force-stop`.
+  `--bit-rate` is still read and ignored: a recording of a 2560x1600 screen is about 1.4 MB a second.
+- **`am force-stop PKG`** (`Host.stopApp`, the control command `stop-app`): every activity is finished and destroyed
+  and the instance stays, with nothing on screen, until one is started (`am start`, `monkey -p`, `restart`). Until
+  then `pidof` finds nothing and `dumpsys activity` has no resumed activity; the device answers throughout, and a
+  recording runs across it (the engine tried starts its recording before it stops the app). A device kills the
+  process; here statics, the Application, its threads, services and alarms stay. A Flutter app's engine goes with
+  its activity (seen: the app's listening socket closed at the stop). Of any other package it does nothing (a tool's
+  helper has no process here). In a test run it is ignored.
+- **`pm clear PKG`** (`Restarts.clearData`): the data cannot go from under a running app, so pm answers `Success`
+  and half a second later the instance launches again as an app's own restart does (`-Dapksim.restart` with
+  `clear=1;stopped=1`): the new launch empties the app's data folder first (the slot's /sdcard and settings stay, as
+  on a device) and starts no activity. The device is away for the time of a launch (2-3 s for the apps tried), the
+  ports and the data slot are the same after it, and jobs of the shell end. Refused, with the reason, in a test run,
+  a serve or beam session, a replay, a network recording and with `--no-relaunch-on-exit`.
+- **`adb install -r` of another build of the running app** (`Restarts.reinstall`): the APK is copied to
+  `installed/PKG/` under the cache root and the instance becomes the launcher again (an exec, the PID stays), on the
+  launch's own arguments with the new APK in the old one's place: the launcher, not the JVM's command line, because
+  it chooses the caches and JVM options by APK. Data is kept and the app starts stopped. Only a cold launch knows
+  its arguments (`APKSIM_LAUNCH_ARGV`, exported by the launcher, a --header's value left out): one that came from a
+  standby, or from a URL, answers as before with the reason. `adb uninstall` of the running app is still refused:
+  `pm clear` and `install -r` do the same between them.
+- **A node's children with an uninterruptible prefetch:** `AccessibilityWindowInfo.getRoot(int)` and
+  `AccessibilityNodeInfo.getChild(int, int)` with `FLAG_PREFETCH_UNINTERRUPTIBLE` make the client wait for a list of
+  nodes, where the direct window connection (which drops prefetching) answers with the one node: every child came
+  back null and a snapshot helper saw one node of the screen. `ShadowSimUiAutomation.ShadowSimInteractionClient`
+  takes the flag off the request (`UiAutomatorConformanceTest.aChildFetchedWithAnUninterruptiblePrefetchIsThere`,
+  which failed before).
+
+Not done: pipes inside `adb shell` (answered with the reason; pipe on the Mac), `cmd clipboard` (the engine polls it
+and takes the failure), `ime` (an engine whose keyboard helper cannot be installed falls back to `input text`, ASCII
+only), the helper's session mode over `adb forward` (it falls back to one instrumentation per snapshot), `am start`
+with LAUNCHER and DEFAULT of an activity whose filter has no DEFAULT (as a device; the engine then resolves the
+activity and starts it by name).
 
 ## Code notes
 - `AdbServer`, `AdbShell`, `AdbLog`, `UiDump`: the adb device (`--adb PORT`, see "adb device").
@@ -241,7 +294,7 @@ Edit wizard keeps `emulatorBinary` (`avd status` says when it is gone; `install`
 
 ## Maestro
 Maestro CLI 2.2.0 uses dadb, which requests `shell,v2,raw:` even without shell_v2 in CNXN. AdbServer frames
-stdout and exit status for one command. Keep the feature unadvertised until stdin and stderr are supported.
+stdout and exit status for one command (and now stdin; the feature is advertised: "A test harness's emulator").
 `Packages` also accepts Maestro's companion APK. Only its test APK can target it. LiveInstrumentation searches
 both DEX sets in one isolated loader and hides the host RobolectricTestRunner so AndroidJUnit4 picks the Android
 runner. ShadowSimPackageManager supplies the instrumentation info AndroidJUnitRunner reads at startup.

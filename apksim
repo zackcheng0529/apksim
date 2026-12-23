@@ -249,7 +249,7 @@ Common options (each is listed with its values in the README, "Devices and launc
   --control PORT|auto           command channel (scripts/drive.py, scripts/ctl.py)
   --control-token-file FILE     the channel answers only connections that first send `auth` and FILE's token
   --no-relaunch-on-exit         an app that restarts its own process ends the instance (default: it is launched again)
-  --adb PORT|auto|emulator      adb device (adb connect localhost:PORT); emulator: listed as emulator-N, adb emu works
+  --adb PORT|auto|emulator[:N]  adb device (adb connect localhost:PORT); emulator: listed as emulator-N, adb emu works
   --avd NAME --avd-path DIR     the AVD this instance is, for Android Studio (`apksim avd install` sets it up)
   --avd-wipe ID                 its last Wipe Data: the app's data is erased once per ID
   --headless, --window canvas|front|nofocus|background|minimized|hidden
@@ -668,9 +668,18 @@ while [[ -z "${SERVE:-}" && $# -gt 1 ]]; do
       EXTRA+=("-Dapksim.controlTokenFile=$CONTROL_TOKEN_FILE"); shift 2 ;;
     # emulator: the adb server to tell (default 5037, always passed: a warm launch has the environment its standby
     # booted with) and the console's token file, $HOME's as adb's client reads it (Java's user.home is the passwd one).
-    --adb) EXTRA+=("-Dapksim.adb=$2")
-      [[ "$2" == emulator ]] && EXTRA+=("-Dapksim.adbServerPort=${ANDROID_ADB_SERVER_PORT:-5037}")
-      [[ "$2" == emulator && -n "${HOME:-}" ]] && EXTRA+=("-Dapksim.consoleTokenFile=$HOME/.emulator_console_auth_token")
+    # emulator:N: console port N (even) and adb port N + 1 instead of the first free pair, for a harness that keeps
+    # its own port range (a private adb server does not scan beyond 5585, but is told of the instance all the same).
+    --adb) ADB_VALUE="$2"
+      if [[ "$2" == emulator:* ]]; then
+        ADB_CONSOLE="${2#emulator:}"; ADB_VALUE=emulator
+        [[ "$ADB_CONSOLE" =~ ^[0-9]{4,5}$ && $((ADB_CONSOLE % 2)) -eq 0 && "$ADB_CONSOLE" -ge 1024 && "$ADB_CONSOLE" -le 65534 ]] \
+          || { echo "--adb emulator:N takes an even console port from 1024 to 65534 (adb's is N + 1)" >&2; exit 2; }
+        EXTRA+=("-Dapksim.adbConsolePort=$ADB_CONSOLE")
+      fi
+      EXTRA+=("-Dapksim.adb=$ADB_VALUE")
+      [[ "$ADB_VALUE" == emulator ]] && EXTRA+=("-Dapksim.adbServerPort=${ANDROID_ADB_SERVER_PORT:-5037}")
+      [[ "$ADB_VALUE" == emulator && -n "${HOME:-}" ]] && EXTRA+=("-Dapksim.consoleTokenFile=$HOME/.emulator_console_auth_token")
       shift 2 ;;
     # The AVD this instance is (`apksim avd`, which the AVD's shim passes): the console's `avd name|path` answer them,
     # and Android Studio's Device Manager claims the instance by that path. Implies --adb emulator.
@@ -1198,7 +1207,7 @@ if [[ -n "$STANDBY_ON" && -x "$CLIENT" && -z "${APKSIM_NOCACHE:-}" && -z "${APKS
   [[ "${APKSIM_DEVICE_PATHS:-1}" == 0 ]] && { WARM_OK=""; COLD_OPT="APKSIM_DEVICE_PATHS=0"; }
   for e in "${EXTRA[@]+"${EXTRA[@]}"}"; do
     case "$e" in
-      -Dapksim.activity=*|-Dapksim.noActivity=*|-Dapksim.peer.*|-Dapksim.screenshot=*|-Dapksim.exitAfterFirstFrame=*|-Dapksim.control=*|-Dapksim.controlBind=*|-Dapksim.controlTokenFile=*|-Dapksim.adb=*|-Dapksim.adbServerPort=*|-Dapksim.consoleTokenFile=*|-Dapksim.avdName=*|-Dapksim.avdPath=*|-Dapksim.avdWipe=*) ;;
+      -Dapksim.activity=*|-Dapksim.noActivity=*|-Dapksim.peer.*|-Dapksim.screenshot=*|-Dapksim.exitAfterFirstFrame=*|-Dapksim.control=*|-Dapksim.controlBind=*|-Dapksim.controlTokenFile=*|-Dapksim.adb=*|-Dapksim.adbConsolePort=*|-Dapksim.adbServerPort=*|-Dapksim.consoleTokenFile=*|-Dapksim.avdName=*|-Dapksim.avdPath=*|-Dapksim.avdWipe=*) ;;
       -Dapksim.device=*|-Dapksim.fold=*|-Dapksim.deviceKind=*|-Dapksim.skinShape=*|-Dapksim.skin=*|-Dapksim.skinsDir=*|-Dapksim.skinsShared=*|-Dapksim.appearance=*|-Dapksim.locale=*|-Dapksim.timezone=*|-Dapksim.fontScale=*|-Dapksim.permissions=*|-Dapksim.clock=*) ;;
       -Dapksim.serial=*|-Dapksim.features=*|-Dapksim.skipLibraries=*|-Dapksim.moveSharedData=*|-Dapksim.aaudio=*|-Dapksim.gles.dir=*|-Dapksim.gles.sdk=*|-Dapksim.nativeFallthrough=*|-Dapksim.build.*|-Dapksim.bluetooth=*|-Dapksim.wifi=*|-Dapksim.cellular=*|-Dapksim.wifiSignal=*|-Dapksim.sensors=*|-Dapksim.location=*|-Dapksim.sysfs.*|-Dapksim.ble.*|-Dapksim.health.*|-Dapksim.camera=*|-Dapksim.cameraSizes=*|-Dapksim.setting.*) ;;
       # Seeds and broadcasts travel twice in the hand-off's argv (macOS limits it): large ones launch cold.
@@ -1333,6 +1342,9 @@ fi
 # (The JVM below is the instance: what an app's restart handed this launch is its -Dapksim.restart now, and nothing it
 # starts, a standby or its own restart, takes it from the environment.)
 unset APKSIM_RESTART APKSIM_RELAUNCH
+# A cold launch's own arguments (unit separators after each), for `adb install -r` of another build of the running
+# app: the instance becomes this launcher again with the new APK in the old one's place (Restarts.reinstall).
+printf -v APKSIM_LAUNCH_ARGV '%s\x1f' "${CLIENT_ARGS[@]+"${CLIENT_ARGS[@]}"}"; export APKSIM_LAUNCH_ARGV
 # macOS's date has no milliseconds; there Timing takes this process's start time instead (exec keeps the PID), which
 # spares starting python3 just to read the clock.
 [[ "$OS" == Darwin ]] || export APKSIM_T0=${APKSIM_T0:-$(date +%s%3N)}

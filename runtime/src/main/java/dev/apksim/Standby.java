@@ -308,7 +308,12 @@ final class Standby {
    * the process its shell waits for, so it becomes the new JVM itself (the same command line, with {@code state} as
    * {@code -Dapksim.restart}). Returns only when that failed, with why.
    */
-  static String relaunch(String state) {
+  static boolean adopted() {
+    return adopted;
+  }
+
+  /** As above; with {@code launcher} (a cold launch given another build by adb), that command instead of this JVM's. */
+  static String relaunch(String state, List<String> launcher) {
     runHaltHooks();
     ProfileRecorder.flush();
     try {
@@ -332,6 +337,10 @@ final class Standby {
           return "the launcher's client did not take it";
         }
         Runtime.getRuntime().halt(0);
+      }
+      if (launcher != null) {
+        int errno = nativeExec(launcher.toArray(new String[0]));
+        return "exec " + launcher.get(0) + ": errno " + errno;
       }
       String[] main = Main.launchArgs;
       if (main == null) return "the launch's arguments are not known";

@@ -89,15 +89,29 @@ final class AdbServer {
     }
     ServerSocket console = null;
     ServerSocket server = null;
-    for (int n = 5554; n <= 5584 && server == null; n += 2) {
-      try {
-        console = new ServerSocket(n, 8, lo);
-        server = new ServerSocket(n + 1, 8, lo);
-      } catch (IOException e) {
-        if (console != null) console.close();
-        console = null;
+    // --adb emulator:N: that pair and no other (a harness with its own port range). Tried for 3 s: the instance that
+    // adb's pm clear or install -r launches again binds what the one before it has only just let go.
+    int fixed = Integer.getInteger("apksim.adbConsolePort", 0);
+    long until = System.nanoTime() + 3_000_000_000L;
+    do {
+      for (int n = fixed > 0 ? fixed : 5554; n <= (fixed > 0 ? fixed : 5584) && server == null; n += 2) {
+        try {
+          console = new ServerSocket(n, 8, lo);
+          server = new ServerSocket(n + 1, 8, lo);
+        } catch (IOException e) {
+          if (console != null) console.close();
+          console = null;
+        }
       }
-    }
+      if (server == null && fixed > 0) {
+        try {
+          Thread.sleep(100);
+        } catch (InterruptedException e) {
+          break;
+        }
+      }
+    } while (server == null && fixed > 0 && System.nanoTime() < until);
+    if (server == null && fixed > 0) throw new IOException("--adb emulator:" + fixed + ": ports " + fixed + " and " + (fixed + 1) + " are not both free");
     if (server == null) throw new IOException("--adb emulator: no free port pair in 5554-5585 (each emulator and instance takes two)");
     port = server.getLocalPort();
     int n = console.getLocalPort();
@@ -374,22 +388,78 @@ final class AdbServer {
       }
     }
 
-    // dadb requests v2 directly. Frame stdout (1) and exit (3) for single commands.
-    // Keep it out of CNXN until interactive input and separate stderr work too.
+    /**
+     * The shell protocol (`shell,v2`, which adb uses once the device lists `shell_v2`): packets of an id, a length
+     * and data. Here standard output is id 1 and the exit status id 3, so `adb shell CMD` ends with the command's own
+     * status (`test -e FILE`, `pidof X || ...`); without it adb's status is always 0. Standard input arrives as id 0,
+     * its end as id 4, and a terminal's size (id 5) is read and dropped. Standard error has no stream of its own: what
+     * a command prints goes to standard output, as in the plain `shell:` service.
+     */
     private void shellV2(Stream s, String cmd) throws IOException {
       OutputStream stdout = new OutputStream() {
         public void write(int b) throws IOException { write(new byte[] {(byte) b}); }
         public synchronized void write(byte[] b, int off, int len) throws IOException {
+          if (len == 0) return;
           s.out.write(ByteBuffer.allocate(5).order(ByteOrder.LITTLE_ENDIAN).put((byte) 1).putInt(len).array());
           s.out.write(b, off, len);
         }
         public void flush() throws IOException { s.out.flush(); }
       };
+      InputStream stdin = new InputStream() {
+        private int left;
+        private boolean ended;
+
+        /** Reads packet headers until one carries standard input; false at the end of input. */
+        private boolean fill() throws IOException {
+          while (left == 0) {
+            if (ended) return false;
+            byte[] head = s.in.readNBytes(5);
+            if (head.length < 5) {
+              ended = true;
+              return false;
+            }
+            int size = ByteBuffer.wrap(head, 1, 4).order(ByteOrder.LITTLE_ENDIAN).getInt();
+            if (head[0] == 0) left = size;
+            else if (head[0] == 4) ended = true;
+            else s.in.skipNBytes(size);
+          }
+          return true;
+        }
+
+        public int read() throws IOException {
+          byte[] one = new byte[1];
+          return read(one, 0, 1) < 0 ? -1 : one[0] & 0xff;
+        }
+
+        public int read(byte[] b, int off, int len) throws IOException {
+          if (len == 0) return 0;
+          if (!fill()) return -1;
+          int n = s.in.read(b, off, Math.min(len, left));
+          if (n < 0) {
+            ended = true;
+            return -1;
+          }
+          left -= n;
+          return n;
+        }
+
+        public int available() throws IOException {
+          return left > 0 ? Math.min(left, Math.max(1, s.in.available())) : s.in.available() >= 5 ? 1 : 0;
+        }
+      };
       int status = 1;
       try {
         if (!awaitFramework()) throw new IOException("apksim: still starting, retry");
         if (s.isClosed()) return;
-        status = new AdbShell(stdout, InputStream.nullInputStream(), s::isClosed).run(cmd);
+        if (cmd.isBlank()) {
+          new AdbShell(stdout, InputStream.nullInputStream(), s::isClosed).interactive(stdin);
+          status = 0;
+        } else {
+          status = new AdbShell(stdout, stdin, s::isClosed).run(cmd);
+          if (status == Integer.MIN_VALUE) status = 0;  // `exit`
+        }
+      } catch (IOException e) {
+        throw e;
       } catch (Exception e) {
         stdout.write(("error: " + e + "\n").getBytes(StandardCharsets.UTF_8));
       }
@@ -399,8 +469,9 @@ final class AdbServer {
     private String banner() {
       String device = System.getProperty("apksim.device", "phone");
       // fixed_push_mkdir: the device makes a pushed file's folders (otherwise adb runs `mkdir -p` first).
+      // shell_v2: adb shell CMD returns the command's exit status (shellV2).
       return "device::ro.product.name=apksim;ro.product.model=apksim_" + device + ";ro.product.device=apksim_" + device
-          + ";features=fixed_push_mkdir";
+          + ";features=fixed_push_mkdir,shell_v2";
     }
   }
 

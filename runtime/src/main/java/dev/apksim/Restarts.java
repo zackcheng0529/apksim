@@ -149,7 +149,110 @@ final class Restarts {
     return relaunch(recent(), "restore=" + id + ";");
   }
 
+  // ---------------------------------------------------------------- adb's pm clear and install -r
+
+  /** This launch follows a `pm clear` or an install over the running app: it starts stopped, as a device leaves it. */
+  static boolean startStopped() {
+    return "1".equals(handed("stopped"));
+  }
+
+  /** This launch follows a `pm clear`: the app's data goes before it starts (the slot's /sdcard and settings stay). */
+  static boolean cleared() {
+    return "1".equals(handed("clear"));
+  }
+
+  /** Why adb cannot have this instance launched again, or null. */
+  private static String fixed() {
+    return TestActivities.testRun() ? "a test run is one launch"
+        : mode() != SELF ? "its session or --no-relaunch-on-exit launches it"
+        : System.getProperty("apksim.replay") != null ? "a replay runs once"
+        : System.getProperty("apksim.network", "").startsWith("record:") ? "a network recording is one launch" : null;
+  }
+
+  /**
+   * `adb shell pm clear PACKAGE`: a device kills the app's process and deletes its data. The data cannot go from under
+   * a running app (its databases are open), so the instance is launched again, as an app's own restart is, with
+   * {@code clear=1;stopped=1}: the new launch empties the data first and starts no activity. The adb device is away
+   * for the length of a launch. Returns why not, or null once the relaunch is under way ({@code delayMs} from now, so
+   * that adb has pm's answer first).
+   */
+  static String clearData(long delayMs) {
+    String why = fixed();
+    if (why != null) return why;
+    later(delayMs, () -> relaunch(recent(), "clear=1;stopped=1;"));
+    return null;
+  }
+
+  /**
+   * `adb install -r` of another build of the running app: the instance becomes the launcher again, on the launch's
+   * own arguments with the new APK for the old (the launcher chooses the caches and JVM options by APK, so the JVM's
+   * own command line would not do), keeping the data and starting stopped. Only a cold launch knows its arguments
+   * (APKSIM_LAUNCH_ARGV, from the launcher); a warm one answers why not.
+   */
+  static String reinstall(java.nio.file.Path apk, String pkg, long delayMs) {
+    String why = fixed();
+    if (why != null) return why;
+    String argv = System.getenv("APKSIM_LAUNCH_ARGV");
+    String root = System.getProperty("apksim.root");
+    if (argv == null || root == null || Standby.adopted()) return "only a cold launch (APKSIM_STANDBY=0) can be given another build";
+    java.util.List<String> args = new java.util.ArrayList<>(java.util.List.of(argv.split("\u001f")));
+    if (args.contains("--header-file")) return "it was launched from a URL";
+    java.nio.file.Path running = java.nio.file.Path.of(System.getProperty("apksim.apk"));
+    int at = -1;
+    for (int i = args.size() - 1; i >= 0 && at < 0; i--) {
+      String a = args.get(i);
+      try {
+        if (!a.startsWith("-") && (a.equals(Main.launchArgs[0]) || java.nio.file.Files.isSameFile(Storage.absolute(a), running))) at = i;
+      } catch (java.io.IOException | RuntimeException e) {
+        // Not a file: an option's value.
+      }
+    }
+    if (at < 0) return "its launch does not name the APK";
+    java.nio.file.Path to;
+    try {
+      java.nio.file.Path dir = java.nio.file.Path.of(System.getProperty("apksim.cacheRoot"), "installed", pkg);
+      java.nio.file.Files.createDirectories(dir);
+      to = dir.resolve(Long.toString(System.currentTimeMillis(), 36) + ".apk");
+      java.nio.file.Files.copy(apk, to, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+      try (java.util.stream.Stream<java.nio.file.Path> old = java.nio.file.Files.list(dir)) {
+        for (java.nio.file.Path f : old.toList()) {
+          if (!f.equals(to) && !f.equals(running)) java.nio.file.Files.deleteIfExists(f);  // builds before the running one
+        }
+      }
+    } catch (java.io.IOException e) {
+      return e.toString();
+    }
+    args.set(at, to.toString());
+    later(delayMs, () -> {
+      java.util.List<String> cmd = new java.util.ArrayList<>();
+      cmd.add("/usr/bin/env");
+      cmd.add("APKSIM_RESTART=" + state(recent(), "stopped=1;"));
+      cmd.add(root + "/apksim");
+      cmd.addAll(args);
+      return Standby.relaunch(null, cmd);
+    });
+    return null;
+  }
+
+  private static void later(long delayMs, java.util.function.Supplier<String> relaunch) {
+    Thread t = new Thread(() -> {
+      try {
+        Thread.sleep(delayMs);
+      } catch (InterruptedException e) {
+        return;
+      }
+      System.err.println("[apksim] adb: launching the app again");
+      System.err.println("[apksim] adb: could not launch it again: " + relaunch.get());
+    }, "apksim-adb-relaunch");
+    t.setDaemon(true);
+    t.start();
+  }
+
   private static String relaunch(java.util.List<Long> times, String prefix) {
+    return Standby.relaunch(state(times, prefix), null);
+  }
+
+  private static String state(java.util.List<Long> times, String prefix) {
     StringBuilder state = new StringBuilder(prefix);
     String slot = Storage.heldSlot();
     if (slot != null) state.append("slot=").append(slot).append(';');
@@ -167,7 +270,7 @@ final class Restarts {
     } catch (Throwable ignored) {
       // Restarting anyway.
     }
-    return Standby.relaunch(state.toString());
+    return state.toString();
   }
 
   // ---------------------------------------------------------------- what a restarted launch was handed

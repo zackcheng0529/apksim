@@ -10,6 +10,7 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -234,6 +235,25 @@ class UiAutomatorConformanceTest {
     val xml = out.toString("UTF-8")
     assertTrue(seen(), xml.contains("text=\"Tap me\""))
     assertTrue(xml.contains("content-desc=\"rows\""))
+  }
+
+  /**
+   * A window's root and a child asked for with an uninterruptible prefetch (API 33's getRoot(int) and getChild(int,
+   * int), what a snapshot tool walks the tree with) are the nodes a plain call gives.
+   */
+  @Test
+  fun aChildFetchedWithAnUninterruptiblePrefetchIsThere() {
+    launch()
+    device.waitForIdle()
+    val flags = AccessibilityNodeInfo.FLAG_PREFETCH_DESCENDANTS_HYBRID or AccessibilityNodeInfo.FLAG_PREFETCH_UNINTERRUPTIBLE
+    val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+    val root = automation.windows.firstNotNullOfOrNull { w -> w.getRoot(flags)?.takeIf { it.packageName == "dev.apksim.composeapp" } }
+      ?: automation.rootInActiveWindow
+    assertNotNull("no root", root)
+    fun count(n: AccessibilityNodeInfo): Int = 1 + (0 until n.childCount).sumOf { i ->
+      count(n.getChild(i, flags) ?: throw AssertionError("child $i of ${n.className} (${n.childCount} children) is null"))
+    }
+    assertTrue("only ${count(root!!)} nodes: ${seen()}", count(root) > 80)
   }
 
   /** executeShellCommand runs the device's shell and returns what it printed. */

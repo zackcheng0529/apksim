@@ -65,6 +65,10 @@ public final class Packages {
     return true;
   }
 
+  static boolean installed(String pkg) {
+    return INSTALLED.containsKey(pkg);
+  }
+
   /** Installs an APK file, as `pm install` does, and returns pm's answer: "Success" or "Failure [REASON: why]". */
   static String install(Path apk) {
     String[] info;
@@ -82,8 +86,11 @@ public final class Packages {
       } catch (IOException e) {
         // Treated as a different build.
       }
+      // Another build of the running app: the instance is launched again with it, data kept (Restarts.reinstall).
+      String why = Restarts.reinstall(apk, pkg, 500);
+      if (why == null) return "Success";
       return "Failure [INSTALL_FAILED_INTERNAL_ERROR: apksim runs one app per instance and " + pkg
-          + " is running from another build; relaunch apksim with the new APK]";
+          + " is running from another build (" + why + "); relaunch apksim with the new APK]";
     }
     if (info[1] == null && !pkg.equals(MAESTRO)) {
       return "Failure [INSTALL_FAILED_INTERNAL_ERROR: apksim runs one app per instance (" + running
