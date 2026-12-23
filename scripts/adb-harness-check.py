@@ -6,7 +6,8 @@ reaches adb (`test -e`, `false`, `pidof` of nothing); `printf > FILE.tmp && mv -
 `kill -2` with a playable file left; `cmd package has-feature`; `am force-stop` (no `pidof`, no activity, the device
 still answering and a recording still running across it, then `am start` brings the app back); `pm clear` (the data
 gone, the device back within the time of a launch, the app stopped until started) and `adb install -r` of another
-build (the device back on the new APK, the data kept, stopped).
+build (the device back on the new APK, the data kept, stopped). The instance runs with --no-network, and on macOS
+it must still hold the loopback library and listen on loopback only after each of those relaunches.
 
   scripts/adb-harness-check.py APK [CONSOLE_PORT]        (Mac or Linux, by hand; adb from PATH, or $ADB)
 
@@ -78,6 +79,23 @@ def started(pkg, seconds=30):
     fail("%s did not come up: pidof %r, top %r" % (pkg, sh("pidof " + pkg), top()))
 
 
+def loopback_only(when):
+    """macOS, --no-network: the instance still has the library that keeps its listening sockets on loopback, and
+    listens nowhere else. A relaunch starts from the instance's own environment, which must not lose either."""
+    if sys.platform != "darwin":
+        return
+    r = subprocess.run(["pgrep", "-f", "apksim.adbConsolePort=%d" % PORT], capture_output=True, text=True)
+    pids = r.stdout.split()
+    if len(pids) != 1:
+        fail("%s: %d processes with console port %d" % (when, len(pids), PORT))
+    files = subprocess.run(["lsof", "-nP", "-p", pids[0]], capture_output=True, text=True).stdout
+    if "libloopback.dylib" not in files:
+        fail(when + ": the instance runs without libloopback.dylib")
+    for line in files.split("\n"):
+        if "(LISTEN)" in line and not re.search(r"TCP (127\.0\.0\.1|\[::1\]):\d+ \(LISTEN\)", line):
+            fail(when + ": listening beyond loopback: " + line)
+
+
 def main():
     if len(sys.argv) < 2:
         fail("usage: adb-harness-check.py APK [CONSOLE_PORT]")
@@ -85,7 +103,7 @@ def main():
     work = tempfile.mkdtemp(prefix="adb-harness-check-")
     log = open(os.path.join(work, "log"), "w")
     env = dict(os.environ, APKSIM_STANDBY="0", APKSIM_HOME=os.path.join(work, "home"))
-    proc = subprocess.Popen([os.path.join(ROOT, "apksim"), "--headless", "--adb", "emulator:%d" % PORT, apk],
+    proc = subprocess.Popen([os.path.join(ROOT, "apksim"), "--headless", "--no-network", "--adb", "emulator:%d" % PORT, apk],
                             stdout=log, stderr=subprocess.STDOUT, env=env)
     try:
         subprocess.run([ADB, "start-server"], capture_output=True)
@@ -95,6 +113,7 @@ def main():
             fail("no `adb device on ... (emulator-%d` line: %s" % (PORT, text[-800:]))
         pkg = expect("pm list packages -3", 0).split("\n")[0].replace("package:", "")
         started(pkg)
+        loopback_only("at launch")
 
         # The shell's exit status, and the file commands a harness keeps its state with.
         expect("true", 0)
@@ -166,6 +185,7 @@ def main():
         expect("cat /sdcard/h-kept.txt", 0, "kept")
         expect("monkey -p %s -c android.intent.category.LAUNCHER 1" % pkg, 0)
         started(pkg)
+        loopback_only("after pm clear")
         print("ok: pm clear (the device answered again %.1f s later)" % (took + 1.5))
 
         # Another build over the running one: the same APK with a comment in its zip.
@@ -187,6 +207,7 @@ def main():
         expect("am start -W -n " + launcher, 0)
         started(pkg)
         expect("run-as %s ls files/harness-marker" % pkg, 0)
+        loopback_only("after install -r")
         print("ok: install -r of another build (the device answered again %.1f s later)" % (took + 1.5))
 
         rc, out = subprocess.run([ADB, "-s", SERIAL, "emu", "kill"], capture_output=True, text=True).returncode, ""
