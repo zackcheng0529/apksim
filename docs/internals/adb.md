@@ -136,8 +136,8 @@ against a Flutter app, and checked by `scripts/adb-harness-check.py APK` on the 
   file complete, as SIGINT does on a device. `kill` of the app's own pid is refused: `am force-stop`.
   Without a window, a FILE named `.mp4` is H.264 (`Mp4Recorder`, the test movies' writer, 30 pictures a second) where
   an encoder opens, which is every Mac: the Motion-JPEG fallback (`MjpegRecorder`, Linux without OpenH264, or any
-  other file name) wrote 306 MB for 80 s of a 1280x800 screen, which a harness then pulls and uploads as evidence;
-  the same screen is some tens of KB a second as H.264. `--bit-rate` is still read and ignored.
+  other file name) wrote 306 MB for 80 s of a 2560x1600 screen, which a harness then pulls and uploads as evidence;
+  the same screen was 31 MB for 97 s as H.264 (a few KB a second while nothing moves). `--bit-rate` is still read and ignored.
 - **A helper run once per look** (`LiveInstrumentation.endPools`): the engine tried reads the screen by running its
   helper's instrumentation anew each time, some 540 times in a seven-minute test. The helper leaves a pool of eight
   idle threads at `finish()`, which on a device ends its process; here the process is the app's, the threads stayed,
