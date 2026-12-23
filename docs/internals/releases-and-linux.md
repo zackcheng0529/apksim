@@ -23,7 +23,7 @@ change, measured locally). `work/release` makes the launcher keep its state (`ST
 `train.sh` and `ctl.py` follow the same rule), so the install folder can be read-only. In the home folder the sandbox lets an app read only what apksim needs (`scripts/check-sandbox-reads.sh`, Mac only,
 beside the writes check): apksim's folder, `STATE`, its libraries and JDK, the skin store (`~/.apksim/skins`), the
 recording key, the Android SDK and AVDs, the emulator console's token, `~/Library/Fonts`, any `*.apk`, and the file
-or folder the launch names (its APK, an option's value; a named folder inside `~/Documents`, `~/Desktop` or the other
+or folder the launch names (its APK, an option's value, relative to the working folder too, `~/.netrc` with `--netrc`, and a file an option lets it write; a named folder inside `~/Documents`, `~/Desktop` or the other
 private folders stays closed, a named file there is read). Everything else there is refused but for a path's
 metadata: before, only a list of folders was (`~/.ssh`, `~/.aws`, `~/.config`, the browsers' data...), so an app
 could read a login that another tool keeps in its own dot folder (checked: a dummy file in such a folder was read

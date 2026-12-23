@@ -86,6 +86,22 @@ out="$(inside \
   -- --replay-dir "$HOME/Desktop" "$HOME/project/build/app.apk")"
 check "naming a private folder does not open it" "$out" "desktop: refused"
 
+# A path given relative to the working folder is named too, and --netrc opens ~/.netrc, which is closed without it.
+echo dummy > "$HOME/.netrc"
+out="$(cd "$HOME/seeds" && inside \
+  relative "cat \"$HOME/seeds/data.bin\"" \
+  netrc "cat \"$HOME/.netrc\"" \
+  -- --network-inspect-rules data.bin --netrc "$HOME/project/build/app.apk")"
+check "a file named by a relative path is read" "$out" "relative: read"
+check "--netrc opens ~/.netrc" "$out" "netrc: read"
+out="$(inside netrc "cat \"$HOME/.netrc\"" -- "$HOME/project/build/app.apk")"
+check "~/.netrc is closed without it" "$out" "netrc: refused"
+# A file an option writes may be read back.
+out="$(inside \
+  trace "echo x > \"$HOME/seeds/out.trace\" && cat \"$HOME/seeds/out.trace\"" \
+  -- --trace "$HOME/seeds/out.trace" "$HOME/project/build/app.apk")"
+check "a file an option writes is read back" "$out" "trace: read"
+
 # A standby's profile was written before the launch it takes: a launch whose only file in the home folder is its APK
 # is handed to one, and a launch that names another file there goes cold.
 printf '#!/bin/sh\necho handed-off\n' > "$INST/work/runtime/apksim-client"

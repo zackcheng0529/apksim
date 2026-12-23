@@ -1341,9 +1341,11 @@ fi
 # standby's profile was written before this launch, so a launch that names another file there goes cold.
 HOME_NAMED=()
 if [[ "$OS" == Darwin && -z "${NO_SANDBOX:-}" && -n "${HOME:-}" ]]; then
-  for v in "$APK" "${TEST_APK:-}" "${EXTRA[@]+"${EXTRA[@]}"}"; do
+  for v in "$APK" "${TEST_APK:-}" "${HEADERS_FILE:-}" "${EXTRA[@]+"${EXTRA[@]}"}"; do
+    [[ "$v" == -Dapksim.downloadNetrc=true ]] && v="$HOME/.netrc"   # --netrc reads it (ApkDownloader)
     [[ "$v" == -D*=* ]] && v="${v#*=}"
-    [[ "$v" == [a-z]*:/* && "$v" != *://* ]] && v="${v#*:}"   # replay:FILE, fetch:FILE
+    [[ "$v" == [a-z]*:* && "$v" != *://* && "$v" != /* && -e "${v#*:}" ]] && v="${v#*:}"   # replay:FILE, fetch:FILE
+    [[ "$v" != /* && -n "$v" && -e "$PWD/$v" ]] && v="$PWD/${v#./}"   # as the instance resolves it
     [[ "$v" == "$HOME"/* && "$v" != *[\"\\]* && -e "$v" ]] || continue
     HOME_NAMED+=("$v")
     [[ -n "$WARM_OK" ]] || continue
@@ -1457,6 +1459,10 @@ if [[ "$OS" == Darwin && -z "${NO_SANDBOX:-}" && ( -n "${APKSIM_BEAM_SANDBOX:-}"
 (deny file-read* (subpath \"$HOME/.ssh\") (subpath \"$HOME/.aws\") (subpath \"$HOME/.gnupg\") (subpath \"$HOME/.config\")
   (subpath \"$HOME/Library/Keychains\") (subpath \"$HOME/Library/Cookies\") (subpath \"$HOME/Documents\") (subpath \"$HOME/Desktop\")
   (subpath \"$HOME/Library/Application Support/Google\") (subpath \"$HOME/Library/Application Support/Firefox\"))"
+  # What an option lets it write there (the rules above), it may read back: a file not made yet is not in HOME_NAMED.
+  for P in "${NET_RECORD_FILE:-}" "${TRACE_FILE:-}" "${PROFILE_FILE:-}" "${PROFILE_STARTUP_FILE:-}" "${NET_FETCH_FILE:-}" "${NET_FETCH_FILE:+$NET_FETCH_FILE.secrets}"; do
+    [[ -n "$P" && "$P" != *[\"\\]* ]] && HOME_FILES="$HOME_FILES (literal \"$P\") (literal \"$P.apksim-tmp\")"
+  done
   [[ -n "$HOME_FILES" ]] && PROFILE="$PROFILE
 (allow file-read*$HOME_FILES)"
   # The control token may be kept in one of those folders (~/.config): that one file is readable. A warm launch's
