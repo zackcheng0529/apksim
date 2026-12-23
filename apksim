@@ -1336,6 +1336,28 @@ read_aot_root
 if [[ "$AOT_ROOT" != "$ROOT" && -z "$STANDBY_SOCK" && "${APKSIM_STANDBY:-}" != cold && -z "${APKSIM_BEAM_SANDBOX:-}" ]]; then
   start_training
 fi
+# The sandbox lets an instance read nothing in the home folder but apksim's own folders, the Android SDK, user fonts
+# and APK files (home_open, below), and what this launch names: its APK and the file or folder of an option. A
+# standby's profile was written before this launch, so a launch that names another file there goes cold.
+HOME_NAMED=()
+if [[ "$OS" == Darwin && -z "${NO_SANDBOX:-}" && -n "${HOME:-}" ]]; then
+  for v in "$APK" "${TEST_APK:-}" "${EXTRA[@]+"${EXTRA[@]}"}"; do
+    [[ "$v" == -D*=* ]] && v="${v#*=}"
+    [[ "$v" == [a-z]*:/* && "$v" != *://* ]] && v="${v#*:}"   # replay:FILE, fetch:FILE
+    [[ "$v" == "$HOME"/* && "$v" != *[\"\\]* && -e "$v" ]] || continue
+    HOME_NAMED+=("$v")
+    [[ -n "$WARM_OK" ]] || continue
+    case "$v" in
+      *.apk|"$ROOT"/*|"$STATE"/*|"$HOME"/.apksim/skins/*|"$HOME"/Library/Android/sdk/*|"$HOME"/.android/avd/*) continue ;;
+      "$HOME/.emulator_console_auth_token"|"$HOME/.apksim-secrets/public.key") continue ;;
+    esac
+    for R in "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}" "${APKSIM_GLES_DIR:-}" "${APKSIM_SKINS_DIR:-}" "${APKSIM_SKINS:-}"; do
+      [[ -n "$R" && ( "$v" == "$R" || "$v" == "$R"/* ) ]] && continue 2
+    done
+    WARM_OK=""; COLD_OPT="$v (in the home folder, which a standby's sandbox does not open)"
+    [[ -n "${APKSIM_COLD_WHY_LOG:-}" ]] && printf '[apksim] cold launch: %s rules a standby out (standby name "%s")\n' "$COLD_OPT" "$FLAGS" >&2
+  done
+fi
 if [[ -n "$WARM_OK" && "${APKSIM_STANDBY:-}" != cold ]]; then
   exec "$CLIENT" launch "$ROOT/apksim" "$KEY" "$FLAGS" -- "${EXTRA[@]+"${EXTRA[@]}"}" "$APK" -- "${CLIENT_ARGS[@]}"
 fi
@@ -1395,6 +1417,24 @@ if [[ "$OS" == Darwin && -z "${NO_SANDBOX:-}" && ( -n "${APKSIM_BEAM_SANDBOX:-}"
   RRQ="$(printf '%s' "$RR" | sed 's/[][\\.*^$()+?{}|]/\\&/g')"
   RTQ="$(printf '%s' "$RT" | sed 's/[][\\.*^$()+?{}|]/\\&/g')"
   X12="$(printf '[0-9a-f]%.0s' 1 2 3 4 5 6 7 8 9 10 11 12)"
+  # Reads in the home folder: none, but for a path's metadata (resolving a path stats the folders above it) and what
+  # apksim itself needs there: its own folder, state folder, libraries and JDK, its skins and recording key, the
+  # Android SDK (GLES libraries, adb) and AVDs, the emulator console's token, user fonts, any APK file (a standby
+  # takes a launch whose APK it could not know), and what this launch names (HOME_NAMED: a folder before the
+  # private folders' rule below, so naming ~/Desktop does not open it; a file after, since the user named that one).
+  # An app has no business with the rest: shell history, tokens and logins that other tools keep in dot folders.
+  RHQ="$(printf '%s' "$RH" | sed 's/[][\\.*^$()+?{}|]/\\&/g')"
+  HOME_OPEN=" (subpath \"$RR\") (subpath \"$(cd "$STATE" && pwd -P)\") (subpath \"$RH/.apksim/skins\") (subpath \"$RH/Library/Fonts\")
+  (subpath \"$RH/Library/Android/sdk\") (subpath \"$RH/.android/avd\") (literal \"$RH/.emulator_console_auth_token\")
+  (literal \"$RH/.apksim-secrets/public.key\")"
+  for P in "$LIBDIR" "$(dirname "$JAVA")/.." "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}" "${APKSIM_GLES_DIR:-}" "${APKSIM_SKINS_DIR:-}" "${APKSIM_SKINS:-}"; do
+    [[ -n "$P" && -d "$P" && "$P" != *[\"\\]* ]] && HOME_OPEN="$HOME_OPEN (subpath \"$(cd "$P" && pwd -P)\")"
+  done
+  HOME_DIRS="" HOME_FILES=""
+  for P in "${HOME_NAMED[@]+"${HOME_NAMED[@]}"}"; do
+    if [[ -d "$P" ]]; then HOME_DIRS="$HOME_DIRS (subpath \"$(cd "$P" && pwd -P)\")"
+    else HOME_FILES="$HOME_FILES (literal \"$(cd "$(dirname "$P")" && pwd -P)/$(basename "$P")\")"; fi
+  done
   PROFILE="(version 1)(allow default)
 (deny file-write* (subpath \"$HOME\") (subpath \"$RH\") (subpath \"$RR\")${KEEP_OUT})
 (allow file-write* (subpath \"$STATE\"))${BUNDLES:+
@@ -1411,9 +1451,14 @@ if [[ "$OS" == Darwin && -z "${NO_SANDBOX:-}" && ( -n "${APKSIM_BEAM_SANDBOX:-}"
 (deny file-write* (regex #\"^$RTQ/apksim-(rt-)?$X12\$\") (regex #\"^$RSQ/(app\\.aot|testapp[-.]|train[-.]|cache/cds(/|\$))\")
   (regex #\"^$RRQ/work/(apksim\\.jar|lib|runtime|jre|jdk|site-venv|release|testapp|experimental)\")
   (subpath \"$RR/apksim\") (subpath \"$RR/scripts\"))
+(deny file-read* (subpath \"$RH\"))
+(allow file-read-metadata (subpath \"$RH\"))
+(allow file-read* (regex #\"^$RHQ/.*\\.apk\$\")${HOME_OPEN}${HOME_DIRS:+ $HOME_DIRS})
 (deny file-read* (subpath \"$HOME/.ssh\") (subpath \"$HOME/.aws\") (subpath \"$HOME/.gnupg\") (subpath \"$HOME/.config\")
   (subpath \"$HOME/Library/Keychains\") (subpath \"$HOME/Library/Cookies\") (subpath \"$HOME/Documents\") (subpath \"$HOME/Desktop\")
   (subpath \"$HOME/Library/Application Support/Google\") (subpath \"$HOME/Library/Application Support/Firefox\"))"
+  [[ -n "$HOME_FILES" ]] && PROFILE="$PROFILE
+(allow file-read*$HOME_FILES)"
   # The control token may be kept in one of those folders (~/.config): that one file is readable. A warm launch's
   # standby has the profile it was started with, so there such a file stops the launch with a line saying so.
   if [[ -n "${CONTROL_TOKEN_FILE:-}" && "$CONTROL_TOKEN_FILE" != *[\"\\]* ]]; then

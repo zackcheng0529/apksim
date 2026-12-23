@@ -16,24 +16,17 @@ import java.nio.file.Path;
 final class ImageDiff {
   private ImageDiff() {}
 
-  /** The folders under $HOME the launcher's sandbox denies reads of (apksim's sandbox profile). */
-  private static final String[] SANDBOXED_READS = {
-    ".ssh", ".aws", ".gnupg", ".config", "Documents", "Desktop",
-    "Library/Keychains", "Library/Cookies", "Library/Application Support/Google", "Library/Application Support/Firefox",
-  };
-
-  /** Why a PNG could not be read: outside the sandbox's reads when it runs sandboxed, else missing or not a PNG. */
+  /**
+   * Why a PNG could not be read: outside the sandbox's reads when it runs sandboxed (in the home folder it reads only
+   * apksim's own folders and what the launch named: the launcher's profile), else missing or not a PNG.
+   */
   static String unreadableReason(String path) {
     Path p = Storage.absolute(path).normalize();
     String home = System.getenv("HOME");
-    if (System.getenv("APKSIM_SANDBOXED") != null && home != null) {
-      Path h = Path.of(home).toAbsolutePath().normalize();
-      for (String d : SANDBOXED_READS) {
-        if (p.startsWith(h.resolve(d))) {
-          return " (outside what the sandbox lets apksim read: ~/" + d + " is blocked; copy the file to /tmp or the"
-              + " state folder, or launch with --no-sandbox)";
-        }
-      }
+    if (System.getenv("APKSIM_SANDBOXED") != null && home != null && !home.isEmpty()
+        && p.startsWith(Path.of(home).toAbsolutePath().normalize()) && Files.exists(p) && !Files.isReadable(p)) {
+      return " (outside what the sandbox lets apksim read: in the home folder that is its own folders and the files"
+          + " the launch named; copy the file to /tmp or the state folder, or launch with --no-sandbox)";
     }
     return Files.exists(p) ? " (not a readable PNG)" : " (no such file)";
   }

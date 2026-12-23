@@ -366,6 +366,8 @@ jobs:
         run: scripts/check-use.sh
       - name: Sandbox writes (nothing that runs outside the sandbox is writable from it)
         run: scripts/check-sandbox-writes.sh
+      - name: Sandbox reads
+        run: scripts/check-sandbox-reads.sh
       # The check above made the installed release read-only, and a runner that stays empties its temporary folder.
       - name: Let the runner clean up
         if: ${{ always() && runner.environment == 'self-hosted' }}

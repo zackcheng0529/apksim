@@ -20,7 +20,18 @@ it into `STATE/testapp-VERSION.apk` (`APKSIM_DOWNLOAD_URL` for a mirror or `file
 that hash; offline, training fails with a line saying so and touches `STATE/train.failed` (so does a failed record or create stage of a background training): a launch tries again at most once an hour (the launcher passes `--background` and stays quiet meanwhile), `apksim --train` at once. 471 MB → ~312 MB (0.32.0 against this
 change, measured locally). `work/release` makes the launcher keep its state (`STATE`: AOT cache,
 `cache/`, `tmp/`, screenshots, autofill) in `~/Library/Application Support/apksim` (Linux: `$XDG_STATE_HOME/apksim`, else `~/.local/state/apksim`; `~/.apksim` before 0.99.0, moved once by `scripts/migrate-state.sh`: launch.md "State folders") rather than `work/` (`APKSIM_HOME` overrides either way;
-`train.sh` and `ctl.py` follow the same rule), so the install folder can be read-only. The sandbox allows writes to
+`train.sh` and `ctl.py` follow the same rule), so the install folder can be read-only. In the home folder the sandbox lets an app read only what apksim needs (`scripts/check-sandbox-reads.sh`, Mac only,
+beside the writes check): apksim's folder, `STATE`, its libraries and JDK, the skin store (`~/.apksim/skins`), the
+recording key, the Android SDK and AVDs, the emulator console's token, `~/Library/Fonts`, any `*.apk`, and the file
+or folder the launch names (its APK, an option's value; a named folder inside `~/Documents`, `~/Desktop` or the other
+private folders stays closed, a named file there is read). Everything else there is refused but for a path's
+metadata: before, only a list of folders was (`~/.ssh`, `~/.aws`, `~/.config`, the browsers' data...), so an app
+could read a login that another tool keeps in its own dot folder (checked: a dummy file in such a folder was read
+before and is refused now). A standby's profile is written before the launch it takes, so a launch that names a file
+in the home folder other than an APK goes cold (`APKSIM_COLD_WHY_LOG=1` says so), and a control command given a path
+there later (an image to compare) is refused: keep such files in the checkout, `STATE`, `/tmp` or outside the home
+folder, or launch with `--no-sandbox`. Not done: a path that reaches the home folder through a link outside it is
+not recognised as named, and Linux has no sandbox. The sandbox allows writes to
 `STATE`, but never to what runs outside it (`scripts/check-sandbox-writes.sh`, Mac only, in CI's `startup-gate`
 job and the release's Mac job): the install folder (a Homebrew install is outside the home folder, which alone was
 denied before 0.71.0, so an app could rewrite its launcher), Homebrew's prefix, `/usr/local` and `/Applications`,

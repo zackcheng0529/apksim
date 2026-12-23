@@ -427,8 +427,8 @@ ran as commands (checked: `clipboard set` from a `curl` POST with an Origin head
 (`-Dapksim.controlTokenFile`, warm launches too; a host app's option, not for serve, beam or mcp) makes every connection
 send `auth TOKEN` first (FILE's content, 16+ characters, compared in constant time; answered `ok`; anything else gets one
 `error:` line and is closed), streams included; a file that cannot be read stops the launch (exit 2; the launcher's
-sandbox profile lets that one file be read wherever it is, but a warm launch's standby has its own profile, so a token
-under ~/.config, ~/Documents or ~/Desktop needs a cold launch). The file's mode is the owner's to keep private, and
+sandbox profile lets that one file be read wherever it is, but a warm launch's standby has its own profile, so a
+launch whose token is in the home folder goes cold: releases-and-linux.md on the sandbox's reads). The file's mode is the owner's to keep private, and
 there is no limit on wrong tokens: use a long random one. Any first line shaped `METHOD TARGET HTTP/N` counts as HTTP. Without the option `auth X`
 is answered `ok`, so a client may always send it. `scripts/drive.py` reads `APKSIM_CONTROL_TOKEN_FILE`; `ctl.py`,
 `mcp.py` and serve do not send a token yet (they start instances without one). The JVM client (`client/`, docs/jvm-client.md) always makes one, and reads two launcher lines, `[apksim] control port N` (`--control auto`) and `[apksim] exit N: REASON`: keep their form (`client-check.sh` fails otherwise). `scripts/check-control-auth.sh` (CI,

@@ -121,6 +121,8 @@ jobs:
           key: apksim-libs-v1-${{ hashFiles('build.gradle.kts', 'settings.gradle.kts', 'scripts/relocate-libs.java', '.github/actions/linux-build/action.yml') }}
       - name: Sandbox writes (nothing that runs outside the sandbox is writable from it)
         run: scripts/check-sandbox-writes.sh
+      - name: Sandbox reads (nothing in the home folder but what apksim needs)
+        run: scripts/check-sandbox-reads.sh
       # As release.yml's package job: no training here, both sides train below the same way. With no Android SDK in
       # sight setup.sh downloads the released test app rather than building it (~3 of its ~4 min): the package needs
       # one, the gate launches only the anchor's.
