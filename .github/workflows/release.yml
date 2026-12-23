@@ -358,6 +358,10 @@ jobs:
           wait "$p_crawl" || rc=1; echo "=== crawl.py ===" && cat crawl.log
           wait "$p_ev" || rc=1; echo "=== pr-evidence.py ===" && cat evidence.log
           exit "$rc"
+      # Only a tag's package is signed. This signs a copy of its java the same way with no key, so that an entitlement
+      # that is missing (issue 1207) fails here, before a tag.
+      - name: The signed java loads the user's libraries
+        run: python3 -I scripts/sign-macos.py "$RUNNER_TEMP/inst/apksim-$VERSION-macos-arm64" --check-java ad-hoc
       - name: Pinned releases (apksim use, with the Mac sandbox)
         run: scripts/check-use.sh
       - name: Sandbox writes (nothing that runs outside the sandbox is writable from it)

@@ -3,11 +3,25 @@
 import argparse
 import json
 import plistlib
+import shutil
 import subprocess
 import tempfile
 import time
 import zipfile
 from pathlib import Path
+
+# What java may do under the hardened runtime. Signing replaces the list java came with (Temurin's), so whatever
+# apksim needs has to be here; the other executables get none of it.
+JAVA_ENTITLEMENTS = {
+    # The launcher preloads device paths and loopback.
+    "com.apple.security.cs.allow-dyld-environment-variables": True,
+    # HotSpot and the ELF loader generate executable code.
+    "com.apple.security.cs.allow-jit": True,
+    "com.apple.security.cs.allow-unsigned-executable-memory": True,
+    # Libraries signed by others: the user's ANGLE (the Android SDK's or APKSIM_GLES_DIR, which every Flutter app needs)
+    # and `--jvm -agentpath:...`. Without it dyld loads only this signature's team's and Apple's.
+    "com.apple.security.cs.disable-library-validation": True,
+}
 
 
 def run(*args):
@@ -60,26 +74,62 @@ def is_macho(header):
             and 0 < int.from_bytes(header[4:8], "big") <= 20)
 
 
+def write_entitlements(tmp):
+    path = tmp / "java.plist"
+    path.write_bytes(plistlib.dumps(JAVA_ENTITLEMENTS))
+    return path
+
+
+def sign(path, identity, *options, entitlements=None):
+    """Every signature a release has, and the ad hoc ones that stand in for them, is made here."""
+    if entitlements:
+        options = ("--entitlements", entitlements, *options)
+    run("codesign", "--force", "--options", "runtime", "--sign", identity, *options, path)
+
+
+def ad_hoc_java(root, tmp):
+    """A copy of the release's java signed as a release's is, but by nobody, so it needs no key. Its libraries keep
+    their signatures: to this java they are someone else's, as a user's library is to a released one."""
+    jre = tmp / "jre"
+    (jre / "bin").mkdir(parents=True)
+    (jre / "lib").symlink_to(root / "work/jre/lib")
+    (jre / "conf").symlink_to(root / "work/jre/conf")
+    java = jre / "bin/java"
+    shutil.copyfile(root / "work/jre/bin/java", java)
+    java.chmod(0o755)
+    # Without any entitlement it cannot load even the JDK's own libraries. Where it can, the check below shows nothing.
+    sign(java, "-")
+    if subprocess.run([java, "-version"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+        print("::warning::this Mac loads libraries signed by others without the entitlement: only java's list is checked here")
+    sign(java, "-", entitlements=write_entitlements(tmp))
+    return java
+
+
+def check_java(java, tmp):
+    """Reads java's entitlements back, and has it load a library that nobody signed."""
+    signed = subprocess.run(["codesign", "-d", "--entitlements", "-", "--xml", java],
+                            stdout=subprocess.PIPE, check=True).stdout
+    entitlements = plistlib.loads(signed) if signed else {}
+    if entitlements != JAVA_ENTITLEMENTS:
+        raise SystemExit(f"{java} is signed with the entitlements {sorted(entitlements)}, not {sorted(JAVA_ENTITLEMENTS)}")
+    source, probe = tmp / "probe.c", tmp / "probe.dylib"
+    source.write_text("int Agent_OnLoad(void *vm, char *options, void *reserved) { return 0; }\n")
+    run("cc", "-arch", "arm64", "-dynamiclib", "-o", probe, source)
+    if subprocess.run([java, f"-agentpath:{probe}", "-version"]).returncode:
+        raise SystemExit(f"{java} does not load a library signed by others: no ANGLE, so no Flutter app")
+    print(f"{java} loads libraries signed by others")
+
+
 def prepare_tree(root, identity, tmp, keychain=None):
-    # The launcher preloads device paths and loopback. HotSpot and the ELF loader
-    # generate executable code. Keep these exceptions off the other executables.
-    entitlements = tmp / "java.plist"
-    entitlements.write_bytes(plistlib.dumps({
-        "com.apple.security.cs.allow-dyld-environment-variables": True,
-        "com.apple.security.cs.allow-jit": True,
-        "com.apple.security.cs.allow-unsigned-executable-memory": True,
-    }))
+    entitlements = write_entitlements(tmp)
     java = root / "work/jre/bin/java"
 
     binaries = []
 
     def process(path):
-        options = ["--entitlements", entitlements] if path == java else []
-        if keychain:
-            options.extend(["--keychain", keychain])
         if identity:
-            run("codesign", "--force", "--options", "runtime", "--sign", identity,
-                "--timestamp", *options, path)
+            sign(path, identity, "--timestamp", *(["--keychain", keychain] if keychain else []),
+                 entitlements=entitlements if path == java else None)
         run("codesign", "--verify", "--strict", "--all-architectures", path)
         run("codesign", "-v", "-R=anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists", path)
         binaries.append(path)
@@ -122,6 +172,8 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--identity", help="Developer ID Application identity hash")
     mode.add_argument("--already-signed", action="store_true", help="check existing signatures without re-signing")
+    mode.add_argument("--check-java", choices=("signed", "ad-hoc"),
+                      help="run java, as it is signed or in a copy signed by nobody, and have it load a library")
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--profile", help="submit to Apple with this notarytool keychain profile")
     action.add_argument("--check-notarization", action="store_true", help="verify tickets without submitting")
@@ -129,6 +181,8 @@ def main():
     args = parser.parse_args()
     if args.keychain and not args.profile:
         parser.error("--keychain requires --profile")
+    if args.check_java and (args.profile is not None or args.check_notarization):
+        parser.error("--check-java is a check of its own")
     root = args.stage.resolve()
     if not (root / "work/release").is_file() or not (root / "work/jre/bin/java").is_file():
         parser.error("expected an unpacked Mac release")
@@ -138,6 +192,9 @@ def main():
         parser.error("expected Developer ID identity and nonempty profile when specified")
     with tempfile.TemporaryDirectory() as directory:
         tmp = Path(directory)
+        if args.check_java:
+            check_java(ad_hoc_java(root, tmp) if args.check_java == "ad-hoc" else root / "work/jre/bin/java", tmp)
+            return
         binaries = prepare_tree(root, args.identity, tmp, args.keychain)
         if args.profile:
             archive = tmp / "apksim.zip"

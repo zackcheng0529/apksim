@@ -336,7 +336,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   back with libopus within 0.5% of its pitch, 1 dB of its level and 30 dB SINAD, each packet's TOC, the rate on noise,
   `OPUSENC_MIN_SNR=99` failing, only JNI exports and no libopus linked; serve-and-beam.md "Opus"), `network-check.sh` and
   `network-fixture.py` (record, replay and conditions against the test app, see "Network"), `package-release.sh`,
-  `sign-macos-check.py` (offline tests for ticket retries, header detection and submission failures),
+  `sign-macos-check.py` (offline tests for ticket retries, header detection, submission failures and java's entitlements),
   `sign-macos.py` and `notarize-release.sh` (Developer ID signing, notarization and verification, releases-and-linux.md),
   `release-local.sh` (a release's signing, draft and Homebrew cask on the owner's Mac; the same file, "Signing on the owner's Mac";
   its image tags come from the `release-images.yml` workflow, which it starts),

@@ -77,7 +77,18 @@ same signed binaries and no stapled ticket. Check an actual quarantined install 
 
 The script signs the JDK and native runtime, including Conscrypt's library inside its jar, and removes
 the Intel-only sqlite4java library from the staged shadows jar. Only java gets the hardened runtime exceptions
-for JIT, executable memory and the launcher's dyld preloads. A signed 0.98.0 copy trained headlessly and
+(`JAVA_ENTITLEMENTS`): JIT, executable memory, the launcher's dyld preloads and libraries signed by others.
+The last (`com.apple.security.cs.disable-library-validation`) is for libraries the user chooses: ANGLE from the Android
+SDK's emulator or `APKSIM_GLES_DIR`, which Flutter apps need, and `--jvm -agentpath:...`. Temurin's own signature has it;
+re-signing replaces that list, and releases 0.99.0 to 0.103.0 went out without it, so their java refused every ANGLE
+("different Team IDs") and Flutter apps exited with 10 (issue 1207). It is no new exposure: whoever
+can start this java can already have it run any class, which may call native functions and make memory executable, and
+the ELF loader runs an APK's own machine code.
+The check is `sign-macos.py DIR --check-java signed`: it reads the entitlements back, then has java load
+a one-line agent that `cc` just built. `--check-java ad-hoc` does so with a copy of java signed the same way but by
+nobody, which needs no key; without that entitlement the copy does not even start, as the JDK's own libraries are
+someone else's to it. The check tries that first, and warns on a Mac that lets it start: there it shows only that the list is right. Checked on 0.103.0: `signed` refuses it, and a copy whose java was re-signed ad hoc with the new
+list shows a Flutter release app. A signed 0.98.0 copy trained headlessly and
 reached first frame with `--no-network`. All 24 loader and bitmap cases in the local test APK passed across
 the default, `--move-shared-data` and `--skip-library` runs. Signature verification passed after a ZIP round trip and failed on a
 copy with the client signature removed. Apple accepted the test ZIP without issues. All 86 binaries passed
@@ -93,7 +104,7 @@ Linux. From a checkout of the tag:
 - `scripts/release-local.sh draft VERSION [NOTES.md]` waits for the `promote` job, downloads its `promoted-dist`
   artifact, signs and notarizes it (`notarize-release.sh --local`: the login keychain's one Developer ID Application
   identity and the notary profile `apksim-notary`), runs the same `--verify` as the workflow (tickets, quarantine, a
-  read-only install's first frame), makes the draft, then starts `release-images.yml` on the tag and waits for it.
+  read-only install's first frame, `--check-java signed`), makes the draft, then starts `release-images.yml` on the tag and waits for it.
   `release-images.yml` (Linux, about a minute) takes the digests from the run's `promoted-images` artifact, checks
   each image's version and tags `VERSION-amd64`, `VERSION-arm64` and `VERSION`, only while the release is a draft:
   a published version's tags never move. The registry is written by the workflow's token, so the Mac needs none.
@@ -109,7 +120,7 @@ The credentials stay in the login keychain, never in the repository's secrets. W
 self-hosted job runs in a virtual machine of its own, or as a separate user that holds no keys (docs/startup-gate.md "A
 self-hosted Mac"); that `--local` refuses
 to run in a workflow only stops an accident. Candidates and tags are still packaged on GitHub's machines. One thing is
-weaker than on GitHub: `--verify` launches the packaged app, in apksim's sandbox, on the Mac that has the identity, where
+weaker than on GitHub: `--verify` launches the packaged app, in apksim's sandbox, and the packaged java (`--check-java`), outside it, on the Mac that has the identity, where
 the workflow removes its keychain first. Signing 0.103.0 this way took about 7 minutes from the promoted package to the checked one.
 
 Without the variable everything is signed on GitHub as below, and so is a package built from the tag because its
@@ -134,8 +145,9 @@ chain lookup uses the search list even with an explicit identity. Only the signi
 `scripts/notarize-release.sh VERSION dist` checks both hashes, unpacks the promoted or rebuilt tarball, signs
 and submits it, then repacks it and updates SHA256SUMS. A fresh step runs the same script with `--verify` to
 check the final archive, including all tickets, and launch the test APK headlessly through a symlink with quarantine
-and a read-only installation. Only `notarized-dist` feeds either draft job. The tap uses `--tickets` on the
-published download without the test APK. PRs, main builds and manual dry runs have no signing step.
+and a read-only installation, then `--check-java signed`. Only `notarized-dist` feeds either draft job. The tap uses `--tickets` on the
+published download without the test APK. PRs, main builds and manual dry runs have no signing step;
+the `package` job runs `--check-java ad-hoc` on what it packaged, so a missing entitlement fails before a tag.
 
 ### Releases from candidates
 A tag used to build and check everything itself: ~20 min from tag to draft (20.6 min on average over 0.79-0.82, 22.9

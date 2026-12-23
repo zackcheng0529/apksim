@@ -82,6 +82,8 @@ if [[ "$mode" != --sign ]]; then
     APKSIM_HOME="$tmp/state" APKSIM_STANDBY=0 APKSIM_NOCACHE=1 "$tmp/apksim" \
       --headless --no-network --exit-after-first-frame "$PWD/$apk" 2>&1 | tee "$tmp/launch.log"
     grep -q first-frame "$tmp/launch.log"
+    # The test app needs no library of the user's, which Flutter apps do (ANGLE).
+    python3 -I "$script" "$tree" --check-java signed
   fi
   exit 0
 fi
