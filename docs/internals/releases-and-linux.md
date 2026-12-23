@@ -77,7 +77,17 @@ same signed binaries and no stapled ticket. Check an actual quarantined install 
 
 The script signs the JDK and native runtime, including Conscrypt's library inside its jar, and removes
 the Intel-only sqlite4java library from the staged shadows jar. Only java gets the hardened runtime exceptions
-for JIT, executable memory and the launcher's dyld preloads. A signed 0.98.0 copy trained headlessly and
+for JIT, executable memory, the launcher's dyld preloads and, since issue 1207, libraries of another team
+(`com.apple.security.cs.disable-library-validation`): the GLES library is the Android SDK emulator's ANGLE, which Google
+signs, and with library validation dyld refused it ("code signature ... not valid for use in process"), so `--gles on` drew
+nothing and no Flutter app started on a release (0.102.0 and 0.103.0; a checkout's own JDK, Temurin, has the exception and was never
+affected). What it gives up: a library signed by anybody, or ad hoc, can be loaded into java, by a path in `-Dapksim.gles.dir`,
+`APKSIM_GLES_DIR` or a `System.load`. java already runs an APK's own native code and takes `DYLD_INSERT_LIBRARIES`, so that was no
+boundary before. The alternative is a release with its own signed ANGLE in `work/runtime/gles`, which also ends the need for the
+emulator: not done. `sign-macos.py` reads the signed java's entitlements back and stops when one is missing
+(`sign-macos-check.py`). Checked with a C program that only calls `dlopen` on the emulator's `libEGL.dylib`: signed ad hoc
+with the hardened runtime it is refused with issue 1207's message, with the entitlement it loads. Not checked: a release
+signed with a Developer ID (that needs the release's secrets). A signed 0.98.0 copy trained headlessly and
 reached first frame with `--no-network`. All 24 loader and bitmap cases in the local test APK passed across
 the default, `--move-shared-data` and `--skip-library` runs. Signature verification passed after a ZIP round trip and failed on a
 copy with the client signature removed. Apple accepted the test ZIP without issues. All 86 binaries passed

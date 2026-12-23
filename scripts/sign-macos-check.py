@@ -39,6 +39,22 @@ class SigningChecks(unittest.TestCase):
         self.assertEqual(run.call_args_list[-1], call(
             ("xcrun", "notarytool", "log", "test-id", "--keychain-profile", "test"), check=True))
 
+    def test_java_may_load_the_sdks_gles_library(self):
+        # Issue 1207: without it dyld refuses ANGLE, which another team signs, and no Flutter app starts.
+        self.assertIs(sign["JAVA_ENTITLEMENTS"].get("com.apple.security.cs.disable-library-validation"), True)
+
+    @patch("subprocess.run")
+    def test_a_java_signed_without_an_exception_is_refused(self, run):
+        import plistlib
+        said = dict(sign["JAVA_ENTITLEMENTS"])
+        run.return_value = subprocess.CompletedProcess([], 0, plistlib.dumps(said))
+        sign["check_entitlements"](Path("java"))
+        del said["com.apple.security.cs.disable-library-validation"]
+        for shown in (plistlib.dumps(said), b""):
+            run.return_value = subprocess.CompletedProcess([], 0, shown)
+            with self.assertRaisesRegex(RuntimeError, "disable-library-validation"):
+                sign["check_entitlements"](Path("java"))
+
     @patch("subprocess.run")
     def test_no_response_fails_closed(self, run):
         run.return_value = subprocess.CompletedProcess([], 1, "")

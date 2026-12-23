@@ -60,15 +60,32 @@ def is_macho(header):
             and 0 < int.from_bytes(header[4:8], "big") <= 20)
 
 
+# The launcher preloads device paths and loopback. HotSpot and the ELF loader
+# generate executable code. The GLES library is the Android SDK emulator's ANGLE,
+# which Google signs: with library validation on, dyld refuses a library of
+# another team, so no Flutter app started and --gles on drew nothing (issue 1207).
+# Keep these exceptions off the other executables.
+JAVA_ENTITLEMENTS = {
+    "com.apple.security.cs.allow-dyld-environment-variables": True,
+    "com.apple.security.cs.allow-jit": True,
+    "com.apple.security.cs.allow-unsigned-executable-memory": True,
+    "com.apple.security.cs.disable-library-validation": True,
+}
+
+
+def check_entitlements(java):
+    """The signed java says each exception itself: codesign leaves out what it could not read."""
+    shown = subprocess.run(("codesign", "-d", "--entitlements", "-", "--xml", java),
+                           check=True, capture_output=True).stdout
+    have = plistlib.loads(shown) if shown.strip() else {}
+    missing = sorted(k for k, v in JAVA_ENTITLEMENTS.items() if have.get(k) is not v)
+    if missing:
+        raise RuntimeError(f"{java.name} is signed without {', '.join(missing)}")
+
+
 def prepare_tree(root, identity, tmp, keychain=None):
-    # The launcher preloads device paths and loopback. HotSpot and the ELF loader
-    # generate executable code. Keep these exceptions off the other executables.
     entitlements = tmp / "java.plist"
-    entitlements.write_bytes(plistlib.dumps({
-        "com.apple.security.cs.allow-dyld-environment-variables": True,
-        "com.apple.security.cs.allow-jit": True,
-        "com.apple.security.cs.allow-unsigned-executable-memory": True,
-    }))
+    entitlements.write_bytes(plistlib.dumps(JAVA_ENTITLEMENTS))
     java = root / "work/jre/bin/java"
 
     binaries = []
@@ -82,6 +99,8 @@ def prepare_tree(root, identity, tmp, keychain=None):
                 "--timestamp", *options, path)
         run("codesign", "--verify", "--strict", "--all-architectures", path)
         run("codesign", "-v", "-R=anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists", path)
+        if identity and path == java:
+            check_entitlements(path)
         binaries.append(path)
 
     # These two unsigned jars also contain Mach-O code. sqlite4java's
