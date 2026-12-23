@@ -60,7 +60,7 @@ affected_re='^(scripts/(affected[a-z-]*|instrument|accounting|capacity|coverage|
 cpu_re='^(docker/Dockerfile$|build\.gradle\.kts$|scripts/(test-cpu-gate[^/]*|train\.sh|instrument\.py)$|runtime/src/main/java/(org/robolectric/|dev/apksim/(dex/|(AppClasses|ApkCache|ClassCache|DexLoading|FrameworkFlattener|Instrument)\.java$)))'
 image_re='^(\.github/workflows/release\.yml|docker/Dockerfile|scripts/(docker-build\.sh|ci-(builder|class-apks|load-image)\.sh|ci-fetch-artifact\.py|promote-release\.py|throughput\.py))$|^\.github/actions/linux-build/'
 compat_re='^scripts/(compat-stubs\.tsv|(compat|compat-check|so-imports|subsystem-audit)\.py)$'
-package_re='^(\.github/workflows/release\.yml|scripts/(package-release|shipped-scripts-check|notarize-release|setup|train|jdk|use)\.sh|apksim|install\.sh|scripts/(ctl|drive|instrument|throughput|affected|accounting|suites|suitetimes|workers|coverage|snapshot|crawl|crawl-select|pr-evidence|device-profile|replay-adb|mcp|sign-macos|sign-macos-check|promote-release)\.py)$|^packaging/'
+package_re='^(\.github/workflows/release\.yml|scripts/(package-release|shipped-scripts-check|notarize-release|release-local|setup|train|jdk|use)\.sh|apksim|install\.sh|scripts/(ctl|drive|instrument|throughput|affected|accounting|suites|suitetimes|workers|coverage|snapshot|crawl|crawl-select|pr-evidence|device-profile|replay-adb|mcp|sign-macos|sign-macos-check|promote-release)\.py)$|^packaging/'
 if [[ -n "$files" ]]; then
   has() { grep -qE "$1" <<<"$files"; }
   grep -qvE "$docs" <<<"$files" || code=false

@@ -1,0 +1,73 @@
+# Tags a promoted release's images (ghcr.io/aglose/apksim:VERSION-amd64, VERSION-arm64 and VERSION) once its draft exists.
+# scripts/release-local.sh starts it on the tag, after signing the Mac package on the owner's Mac; a release signed on
+# GitHub (release.yml `promoted-draft`) does the same itself. The digests are the promoted-images artifact of the tag's
+# release.yml run. `check-only` looks up and checks the images, and tags nothing (it takes a manual `promote` run too).
+name: release-images
+run-name: release-images ${{ inputs.version }}${{ inputs.check-only && ' (check only)' || '' }}
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version, without the v
+        required: true
+      run:
+        description: The release.yml run that promoted it
+        required: true
+      check-only:
+        description: Check the images and tag nothing
+        type: boolean
+        default: false
+
+permissions:
+  actions: read
+  contents: write   # to see drafts
+  packages: write
+
+concurrency:
+  group: release-images
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+      V: ${{ inputs.version }}
+      RUN: ${{ inputs.run }}
+      CHECK_ONLY: ${{ inputs.check-only }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: The run and the draft are this version's
+        run: |
+          [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ && "$RUN" =~ ^[0-9]+$ ]] || { echo "::error::not a version and a run id"; exit 1; }
+          read -r path event branch sha < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" --jq '"\(.path) \(.event) \(.head_branch) \(.head_sha)"')
+          [ "${path%%@*}" = .github/workflows/release.yml ] || { echo "::error::run $RUN is $path's"; exit 1; }
+          if [ "$CHECK_ONLY" = true ]; then exit 0; fi
+          # Of the commit the tag is on now, too: a tag that was moved has an older run with other images.
+          [ "$event $branch $sha $GITHUB_REF" = "push v$V $GITHUB_SHA refs/tags/v$V" ] ||
+            { echo "::error::run $RUN ($event, $branch, $sha) or this one ($GITHUB_REF, $GITHUB_SHA) is not tag v$V's"; exit 1; }
+          # Only while the release is a draft: a published version's tags never move.
+          state=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"v$V\") | .draft")
+          [ "$state" = true ] || { echo "::error::v$V has no single draft release (draft: ${state:-none})"; exit 1; }
+      - name: Check the images, then tag them
+        env:
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$RUN" -n promoted-images -D images
+          digest() { awk -v n="$1" '$1 == n && $2 ~ /^sha256:[0-9a-f]+$/ {print $2}' images/digests; }
+          AMD64=$(digest amd64) ARM64=$(digest arm64) INDEX=$(digest index)
+          if [ -z "$AMD64" ] || [ -z "$ARM64" ] || [ -z "$INDEX" ]; then echo "::error::run $RUN's promoted-images lacks a digest"; exit 1; fi
+          P=scripts/promote-release.py
+          for arch in amd64 arm64; do
+            python3 $P check-image "$IMAGE@$INDEX" "$V" --platform "linux/$arch"
+          done
+          python3 $P check-image "$IMAGE@$AMD64" "$V" --platform linux/amd64
+          python3 $P check-image "$IMAGE@$ARM64" "$V" --platform linux/arm64
+          if [ "$CHECK_ONLY" = true ]; then exit 0; fi
+          # The index, what a pull gets, last.
+          python3 $P tag "$IMAGE@$AMD64" "$IMAGE:$V-amd64"
+          python3 $P tag "$IMAGE@$ARM64" "$IMAGE:$V-arm64"
+          python3 $P tag "$IMAGE@$INDEX" "$IMAGE:$V"

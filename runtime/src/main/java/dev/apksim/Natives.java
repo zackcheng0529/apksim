@@ -36,8 +36,9 @@ public final class Natives {
   }
 
   /**
-   * The file at {@code path}, for the code that asks. For the app's own: a library already loaded of that name is that
-   * one, and a path that is no library of this machine's (one built from a device's folders) means the APK's of the name.
+   * The file at {@code path}, for the code that asks. For the app's own: a library already loaded for that file
+   * (matched by device/inode or load path) is that one, and a path that is no library of this machine's (one built
+   * from a device's folders) means the APK's of the name.
    */
   public static void load(String path) {
     if (path.toLowerCase(java.util.Locale.ROOT).contains("sqlite")) ownSqlite = true;

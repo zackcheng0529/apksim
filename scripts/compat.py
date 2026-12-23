@@ -208,6 +208,9 @@ def native(z, entries, abi, add):
             d = z.read(entry)
             row["aligned16k"], row["sharedCodeData16k"] = layout(d, abi)
             libs[name] = so.parse(d)
+            sn = so.soname(d)
+            if sn:
+                available.add(sn)
         except (ValueError, IndexError, KeyError, TypeError, struct.error) as exc:
             row["error"] = str(exc)
             add(2, "elf", f"{name}: unreadable ELF ({exc})")

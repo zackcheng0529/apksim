@@ -242,15 +242,31 @@ static void *s_dlopen(const char *name, int flags) {
   // From a library of a class loader the app made (a plugin's): the file it names, or its neighbour, before the app's.
   Module *caller = elf_module_for(__builtin_return_address(0));
   if (caller && caller->space && elf_system_lib(base) != ELF_SYSTEM) {
+    if (base == name) {
+      if ((m = elf_loaded_in(caller->space, base))) return m;
+    } else if ((m = elf_loaded_file(caller->space, name))) {
+      return m;
+    }
     char own[1200], why[400] = "";
     if (base != name) strlcpy(own, name, sizeof own);
     else snprintf(own, sizeof own, "%s/%s", caller->dir, base);
     if (!access(own, F_OK)) {
+      if (flags & A_RTLD_NOLOAD) return DL_FAIL("dlopen failed: library \"%s\" wasn't loaded and RTLD_NOLOAD prevented it", name);
       if ((m = elf_load_for(caller->space, own, why, sizeof why))) return m;
       return DL_FAIL("dlopen failed: %s", why);
     }
   }
-  if ((m = elf_loaded(base))) return m;
+  if (base == name) {
+    if ((m = elf_loaded(base))) return m;
+  } else {
+    if ((m = elf_loaded_file(0, name))) return m;
+    if (access(name, F_OK) == 0) {
+      if (flags & A_RTLD_NOLOAD) return DL_FAIL("dlopen failed: library \"%s\" wasn't loaded and RTLD_NOLOAD prevented it", name);
+      char err[400] = "";
+      if ((m = elf_load(name, err, sizeof err))) return m;
+      return DL_FAIL("dlopen failed: %s", err);
+    }
+  }
   // A system library, by name or from where a device keeps them. One apksim has nothing of is not there: an app that
   // asks for libvulkan.so or libaaudio.so this way takes another path when it gets NULL (Oboe: OpenSL ES), where a
   // handle without one working function left it calling NULL.
@@ -258,6 +274,7 @@ static void *s_dlopen(const char *name, int flags) {
   char path[1200], err[400] = "";
   snprintf(path, sizeof path, "%s/%s", elf_search_dir(), base);
   int packaged = !access(path, F_OK);  // in the APK, whose own copy goes ahead of a system library, as on a device
+  if (base != name && packaged && (m = elf_loaded_file(0, path))) return m;
   if (system && !packaged && (base == name || !strncmp(name, "/system/", 8) || !strncmp(name, "/apex/", 6))) {
     if (system == ELF_SYSTEM) return &system_library;
     static _Atomic int said;
@@ -265,11 +282,6 @@ static void *s_dlopen(const char *name, int flags) {
     return DL_FAIL("dlopen failed: library \"%s\" not found", name);
   }
   if (flags & A_RTLD_NOLOAD) return DL_FAIL("dlopen failed: library \"%s\" wasn't loaded and RTLD_NOLOAD prevented it", name);
-  if (base != name) {
-    if ((m = elf_load(name, err, sizeof err))) return m;
-    // Not at that path (an app may build it from a device's folders): the APK's own library of that name.
-    if (access(name, F_OK) == 0) return DL_FAIL("dlopen failed: %s", err);
-  }
   if (!packaged) return DL_FAIL("dlopen failed: library \"%s\" not found", name);
   if ((m = elf_load(path, err, sizeof err))) return m;
   return DL_FAIL("dlopen failed: %s", err);

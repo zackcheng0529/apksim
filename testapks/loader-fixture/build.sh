@@ -1,5 +1,5 @@
 #!/bin/bash
-# Rebuilds libloaderfixture.so (loaderfixture.c, libcfixture.c, hostfixture.c, processorfixture.c, sharedfixture.c, signalfixture.c, futexfixture.c), libmissingfixture.so (missingfixture.c, glesfixture.c), librawfixture.so (rawfixture.c), libeglfixture.so (eglfixture.c), libinotifyfixture.so (inotifyfixture.c), libfortifyfixture.so (fortifyfixture.c), libonload{grand,child,later1,later2,parent}.so (onloadfixture.c), libdepjava{grand,child,parent,other,reg,reguser}.so (depjavafixture.c) for arm64-v8a and x86_64 with the Android NDK, into the test app's
+# Rebuilds libloaderfixture.so (loaderfixture.c, libcfixture.c, hostfixture.c, processorfixture.c, sharedfixture.c, signalfixture.c, futexfixture.c), libmissingfixture.so (missingfixture.c, glesfixture.c), librawfixture.so (rawfixture.c), libeglfixture.so (eglfixture.c), libinotifyfixture.so (inotifyfixture.c), libfortifyfixture.so (fortifyfixture.c), libonload{grand,child,later1,later2,parent}.so (onloadfixture.c), libdepjava{grand,child,parent,other,reg,reguser}.so (depjavafixture.c), libsoname{dep,dep_dup,user,dep2,user2,dep3,clash_v2,clash}.so (sonamefixture.c) for arm64-v8a and x86_64 with the Android NDK, into the test app's
 # jniLibs, where NativeLoaderTest loads it, and lib{pluginfixture,onloadgrand}.so (pluginfixture.c) into the :plugin module's (DexLoadingTest). The libraries are committed so the test app builds without an NDK.
 # NDK: $ANDROID_NDK_HOME, else the newest under the SDK's ndk/ (sdkmanager --install "ndk;29.0.14206865").
 set -euo pipefail
@@ -73,6 +73,24 @@ for pair in arm64-v8a:aarch64 x86_64:x86_64; do
   "$BIN/clang" --target="$arch-linux-android29" -O2 -fPIC -shared -Wall -Werror -DREGUSER -Wl,-z,max-page-size=16384 \
     -Wl,--build-id=none -o "$OUT/$abi/libdepjavareguser.so" "$HERE/depjavafixture.c" -L"$OUT/$abi" -ldepjavareg
   for name in grand child parent other reg reguser; do "$BIN/llvm-strip" --strip-unneeded "$OUT/$abi/libdepjava$name.so"; done
+  # Libraries packaged as lib*.so whose DT_SONAME differs from their filename, referenced by DT_NEEDED and dlopen.
+  "$BIN/clang" --target="$arch-linux-android29" -O2 -fPIC -shared -Wall -Werror -DDEP1 -Wl,-z,max-page-size=16384 \
+    -Wl,--build-id=none -Wl,-soname,libsonamedep.so.1 -o "$OUT/$abi/libsonamedep.so" "$HERE/sonamefixture.c"
+  "$BIN/clang" --target="$arch-linux-android29" -O2 -fPIC -shared -Wall -Werror -DDEP1DUP -Wl,-z,max-page-size=16384 \
+    -Wl,--build-id=none -Wl,-soname,libsonamedep.so.1 -o "$OUT/$abi/libsonamedep_dup.so" "$HERE/sonamefixture.c"
+  "$BIN/clang" --target="$arch-linux-android29" -O2 -fPIC -shared -Wall -Werror -DUSER1 -Wl,-z,max-page-size=16384 \
+    -Wl,--build-id=none -o "$OUT/$abi/libsonameuser.so" "$HERE/sonamefixture.c" -L"$OUT/$abi" -lsonamedep
+  "$BIN/clang" --target="$arch-linux-android29" -O2 -fPIC -shared -Wall -Werror -DDEP2 -Wl,-z,max-page-size=16384 \
+    -Wl,--build-id=none -Wl,-soname,libsonamedep2.so.2 -o "$OUT/$abi/libsonamedep2.so" "$HERE/sonamefixture.c"
+  "$BIN/clang" --target="$arch-linux-android29" -O2 -fPIC -shared -Wall -Werror -DUSER2 -Wl,-z,max-page-size=16384 \
+    -Wl,--build-id=none -o "$OUT/$abi/libsonameuser2.so" "$HERE/sonamefixture.c" -L"$OUT/$abi" -lsonamedep2
+  "$BIN/clang" --target="$arch-linux-android29" -O2 -fPIC -shared -Wall -Werror -DDEP3 -Wl,-z,max-page-size=16384 \
+    -Wl,--build-id=none -Wl,-soname,libsonamedep3.so.3 -o "$OUT/$abi/libsonamedep3.so" "$HERE/sonamefixture.c"
+  "$BIN/clang" --target="$arch-linux-android29" -O2 -fPIC -shared -Wall -Werror -DCLASH_V2 -Wl,-z,max-page-size=16384 \
+    -Wl,--build-id=none -Wl,-soname,libsonameclash.so -o "$OUT/$abi/libsonameclash_v2.so" "$HERE/sonamefixture.c"
+  "$BIN/clang" --target="$arch-linux-android29" -O2 -fPIC -shared -Wall -Werror -DCLASH -Wl,-z,max-page-size=16384 \
+    -Wl,--build-id=none -Wl,-soname,libsonameclash.so -o "$OUT/$abi/libsonameclash.so" "$HERE/sonamefixture.c"
+  for name in dep dep_dup user dep2 user2 dep3 clash_v2 clash; do "$BIN/llvm-strip" --strip-unneeded "$OUT/$abi/libsoname$name.so"; done
   # 4 KB pages on purpose (pagefixture.c): code sharing a 16 KB page with RELRO, and with writable data (-z norelro),
   # which the loader moves on macOS.
   for v in 4k:check4k: norelro:checkNoRelro:-Wl,-z,norelro; do
@@ -105,4 +123,4 @@ for pair in arm64-v8a:aarch64 x86_64:x86_64; do
     shares_page "$OUT/$abi/libpagefixture$name.so" || { echo "libpagefixture$name.so ($abi): no 16 KB page with code and data" >&2; exit 1; }
   done
 done
-echo "wrote libloaderfixture.so, libmissingfixture.so, librawfixture.so, libeglfixture.so, libinotifyfixture.so, libfortifyfixture.so, libonload{grand,child,later1,later2,parent}.so, libdepjava{grand,child,parent,other,reg,reguser}.so and libpagefixture{4k,norelro,far,cxx}.so (and the :plugin module's libpluginfixture.so, libonloadgrand.so) for arm64-v8a and x86_64 with NDK $(basename "$NDK")"
+echo "wrote libloaderfixture.so, libmissingfixture.so, librawfixture.so, libeglfixture.so, libinotifyfixture.so, libfortifyfixture.so, libonload{grand,child,later1,later2,parent}.so, libdepjava{grand,child,parent,other,reg,reguser}.so, libsoname{dep,dep_dup,user,dep2,user2,dep3,clash_v2,clash}.so and libpagefixture{4k,norelro,far,cxx}.so (and the :plugin module's libpluginfixture.so, libonloadgrand.so) for arm64-v8a and x86_64 with NDK $(basename "$NDK")"

@@ -44,6 +44,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/uio.h>
 #include <sys/xattr.h>
 #include <time.h>
 #include <unistd.h>
@@ -296,6 +297,19 @@ const char *check_transfers(const char *dir) {
   close(pair[1]);
   if (ftruncate64(in, 4) || pread64(in, buf, sizeof buf, 1) != 3) FAIL("ftruncate64 or pread64");
   close(in);
+  snprintf(a, sizeof a, "%s/hostfixture_iovXXXXXX", dir);
+  int iovfd = mkstemp(a);
+  if (iovfd < 0) FAIL("mkstemp: errno %d", errno);
+  unlink(a);
+  if (write(iovfd, "0123456789", 10) != 10) FAIL("write iovfd: errno %d", errno);
+  struct iovec wiov[2] = {{"ab", 2}, {"cde", 3}};
+  if (pwritev64(iovfd, wiov, 2, 2) != 5) FAIL("pwritev64: errno %d", errno);
+  char v1[3] = "", v2[4] = "";
+  struct iovec riov[2] = {{v1, 2}, {v2, 3}};
+  if (preadv64(iovfd, riov, 2, 1) != 5 || memcmp(v1, "1a", 2) || memcmp(v2, "bcd", 3)) {
+    FAIL("preadv64: errno %d, \"%.2s\" \"%.3s\"", errno, v1, v2);
+  }
+  close(iovfd);
   int event = eventfd(0, 0);
   eventfd_t count = 0;
   if (eventfd_write(event, 3) || eventfd_read(event, &count) || count != 3) FAIL("eventfd_read gave %llu", (unsigned long long)count);

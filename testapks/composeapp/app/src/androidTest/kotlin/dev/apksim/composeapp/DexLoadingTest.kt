@@ -653,6 +653,27 @@ class DexLoadingTest {
     assertNotSame(found, second.getMethod("findTone").invoke(null))
   }
 
+  @Test
+  fun aPluginsPathDlopenDistinguishesDirectories() {
+    val dirA = pluginLibraries("dlopenA")
+    val dirB = pluginLibraries("dlopenB")
+    val natives = native(DexClassLoader(pluginApk().path, null, dirA.path, host))
+    load(natives, "pluginfixture")
+    val dlopenPath = natives.getMethod("dlopenPath", String::class.java, Boolean::class.java)
+    val aGrand = File(dirA, "libonloadgrand.so").path
+    val bGrand = File(dirB, "libonloadgrand.so").path
+    // dirA/libonloadgrand.so is already loaded in this loader's space as libpluginfixture.so's dependency.
+    val hA = dlopenPath.invoke(null, aGrand, true) as Long
+    assertTrue("expected dirA handle", hA != 0L)
+    // dirB/libonloadgrand.so shares the basename but is a different file/inode: RTLD_NOLOAD must return NULL,
+    // and RTLD_NOW must load dirB's copy as a distinct handle rather than returning dirA's.
+    assertEquals(0L, dlopenPath.invoke(null, bGrand, true))
+    val hB = dlopenPath.invoke(null, bGrand, false) as Long
+    assertTrue("expected dirB handle", hB != 0L)
+    assertFalse("dirB handle must differ from dirA handle", hB == hA)
+    assertEquals(hB, dlopenPath.invoke(null, bGrand, true))
+  }
+
   // ---- What a loader sees through its parent
 
   @Test

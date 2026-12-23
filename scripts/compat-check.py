@@ -27,6 +27,8 @@ def check_app(report):
         assert lib["aligned16k"] and not lib["sharedCodeData16k"], lib
         assert not lib["missingImports"] and not lib["missingDependencies"], lib
     assert not libs["libonloadparent.so"]["missingDependencies"], libs
+    assert not libs["libsonameuser.so"]["missingDependencies"], libs
+    assert not libs["libsonameuser2.so"]["missingDependencies"], libs
     for key in ("webview", "camera-legacy", "play-services"):
         if key in findings:
             assert findings[key]["status"] == "partial", findings[key]
@@ -326,6 +328,8 @@ def check_inputs(apk, tmp, launcher):
         data = z.read(f"lib/{abi}/libbitmapfixture.so")
         parent = z.read(f"lib/{abi}/libonloadparent.so")
         child = z.read(f"lib/{abi}/libonloadchild.so")
+        soname_user = z.read(f"lib/{abi}/libsonameuser.so")
+        soname_dep = z.read(f"lib/{abi}/libsonamedep.so")
     # The dependency is packaged, but only for a different ABI.
     with zipfile.ZipFile(path, "w") as z:
         z.writestr("AndroidManifest.xml", manifest)
@@ -335,6 +339,25 @@ def check_inputs(apk, tmp, launcher):
     assert result.returncode == 0, result
     report = json.loads(result.stdout)
     assert report["libraries"][0]["missingDependencies"] == ["libonloadchild.so"], report
+    assert any(f["check"] == "dependencies" and f["status"] == "likely blocker" for f in report["findings"]), report
+    # Versioned DT_NEEDED satisfied by DT_SONAME of a packaged .so for the matching ABI, but not another ABI.
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("AndroidManifest.xml", manifest)
+        z.writestr(f"lib/{abi}/libsonameuser.so", soname_user)
+        z.writestr(f"lib/{abi}/libsonamedep.so", soname_dep)
+    result = run("--json", path)
+    assert result.returncode == 0, result
+    report = json.loads(result.stdout)
+    assert not [lib for lib in report["libraries"] if lib["missingDependencies"]], report
+    assert not [f for f in report["findings"] if f["check"] == "dependencies"], report
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("AndroidManifest.xml", manifest)
+        z.writestr(f"lib/{abi}/libsonameuser.so", soname_user)
+        z.writestr("lib/armeabi-v7a/libsonamedep.so", soname_dep)
+    result = run("--json", path)
+    assert result.returncode == 0, result
+    report = json.loads(result.stdout)
+    assert report["libraries"][0]["missingDependencies"] == ["libsonamedep.so.1"], report
     assert any(f["check"] == "dependencies" and f["status"] == "likely blocker" for f in report["findings"]), report
     # Change one known shim import in a copy of the fixture to a name the loader cannot supply.
     old = b"AndroidBitmap_getInfo"

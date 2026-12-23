@@ -35,6 +35,12 @@ import org.robolectric.shadows.ShadowLinux;
 public final class LocalSockets {
   private static final Map<String, Server> BOUND = new ConcurrentHashMap<>();
   private static final Map<FileDescriptor, Server> BY_FD = new ConcurrentHashMap<>();
+  /**
+   * The descriptors {@link ShadowSimLocalSocket} gave out, with their sockets: Os.poll, recvfrom and sendto on them go
+   * to {@link SocketIo}.
+   */
+  private static final Map<FileDescriptor, Socket> CONNECTIONS =
+      java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
   /** Local ports of connections made for adb forwards: their peer is the shell user, as adbd's are on a device. */
   private static final Set<Integer> FROM_ADB = ConcurrentHashMap.newKeySet();
   private static final int SHELL_UID = 2000;
@@ -118,7 +124,7 @@ public final class LocalSockets {
     Server s = BOUND.get(name);
     if (s == null || !s.channel.isOpen()) throw new IOException("Connection refused: no local socket named " + name);
     // Bound first, so the port is marked before the server can accept the connection and ask who it is from.
-    Socket c = new Socket();
+    Socket c = new Socket();  // not a channel's, which closes when a thread that uses it is interrupted
     c.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
     int port = c.getLocalPort();
     if (fromAdb) FROM_ADB.add(port);
@@ -177,6 +183,7 @@ public final class LocalSockets {
     private Socket socket;
     private boolean shellPeer;
     private boolean closed;
+    private FileDescriptor fd;
 
     void attach(Socket s, boolean shell) {
       socket = s;
@@ -204,14 +211,30 @@ public final class LocalSockets {
       return socket;
     }
 
+    // Closing either stream closes the socket, as on a device: with its descriptor, which would keep the connection open.
     @Implementation
     protected InputStream getInputStream() throws IOException {
-      return open().getInputStream();
+      return new java.io.FilterInputStream(open().getInputStream()) {
+        @Override
+        public void close() throws IOException {
+          ShadowSimLocalSocket.this.close();
+        }
+      };
     }
 
     @Implementation
     protected OutputStream getOutputStream() throws IOException {
-      return open().getOutputStream();
+      return new java.io.FilterOutputStream(open().getOutputStream()) {
+        @Override
+        public void write(byte[] b, int off, int len) throws IOException {
+          out.write(b, off, len);  // whole: the filter's own goes byte by byte
+        }
+
+        @Override
+        public void close() throws IOException {
+          ShadowSimLocalSocket.this.close();
+        }
+      };
     }
 
     /** adb's connections come from the shell user (2000), as through adbd; the app's own from the app. */
@@ -223,7 +246,10 @@ public final class LocalSockets {
 
     @Implementation
     protected void close() throws IOException {
-      closed = true;
+      synchronized (this) {
+        closed = true;
+        if (fd != null && fd.valid()) Descriptors.close(fd);  // first: it keeps the connection open as the socket's own does
+      }
       if (socket != null) socket.close();
     }
 
@@ -278,15 +304,40 @@ public final class LocalSockets {
     @Implementation
     protected void setSendBufferSize(int n) {}
 
+    /**
+     * A number of its own for the connection, closed with the socket: null before it is connected and after close, as
+     * LocalSocketImpl's. It was always null, so a server that reads its connections with Os.recvfrom to bound the wait
+     * failed at the first one.
+     */
     @Implementation
-    protected FileDescriptor getFileDescriptor() {
-      return null;
+    protected synchronized FileDescriptor getFileDescriptor() {
+      if (closed || socket == null || socket.isClosed()) return null;
+      if (fd == null) {
+        try {
+          fd = Descriptors.owning(Descriptors.dup(descriptor(socket)));
+        } catch (ReflectiveOperationException | IOException e) {
+          throw new IllegalStateException("apksim: a local socket's descriptor", e);
+        }
+        CONNECTIONS.put(fd, socket);
+      }
+      return fd;
+    }
+
+    /** The JDK's own: an accepted socket is a channel's, and a client's has a SocketImpl. */
+    private static FileDescriptor descriptor(Socket socket) throws ReflectiveOperationException {
+      Object channel = socket.getChannel();
+      java.lang.reflect.Field f = channel != null ? channel.getClass().getDeclaredField("fd") : Socket.class.getDeclaredField("impl");
+      f.setAccessible(true);
+      if (channel != null) return (FileDescriptor) f.get(channel);
+      java.lang.reflect.Method m = java.net.SocketImpl.class.getDeclaredMethod("getFileDescriptor");
+      m.setAccessible(true);
+      return (FileDescriptor) m.invoke(f.get(socket));
     }
   }
 
   /**
-   * Os.poll on a LocalServerSocket's descriptor: readable once a connection waits. Other descriptors keep what
-   * Robolectric gives, and a mix waits on the servers only.
+   * Os.poll on a LocalServerSocket's descriptor, readable once a connection waits, and on a LocalSocket's. Other
+   * descriptors keep what Robolectric gives, and a mix waits on the local sockets only.
    */
   @Implements(className = "libcore.io.Linux", isInAndroidSdk = false, minSdk = 26)
   public static class ShadowSimLinux extends ShadowLinux {
@@ -769,10 +820,46 @@ public final class LocalSockets {
       }
     }
 
+    /** What Os.recvfrom calls, with an array or a direct buffer; a stream's sender has no address to report. */
+    @Implementation
+    protected int recvfromBytes(FileDescriptor fd, Object buffer, int offset, int count, int flags, InetSocketAddress from)
+        throws android.system.ErrnoException {
+      return SocketIo.receive(fd, view(buffer, offset, count), flags, timeout(fd, "recvfrom"));
+    }
+
+    /** What Os.sendto calls. A connected stream takes no address (Linux ignores one). */
+    @Implementation
+    protected int sendtoBytes(FileDescriptor fd, Object buffer, int offset, int count, int flags, InetAddress to, int port)
+        throws android.system.ErrnoException {
+      return SocketIo.send(fd, view(buffer, offset, count), flags, timeout(fd, "sendto"));
+    }
+
+    @Implementation
+    protected int sendtoBytes(FileDescriptor fd, Object buffer, int offset, int count, int flags, java.net.SocketAddress to)
+        throws android.system.ErrnoException {
+      return SocketIo.send(fd, view(buffer, offset, count), flags, timeout(fd, "sendto"));
+    }
+
+    private static java.nio.ByteBuffer view(Object buffer, int offset, int count) {
+      return buffer instanceof byte[] b ? java.nio.ByteBuffer.wrap(b, offset, count) : ((java.nio.ByteBuffer) buffer).slice(offset, count);
+    }
+
+    /** How long a call on a connection's descriptor may wait, in ms: what setSoTimeout said, or 0 for ever. */
+    private static int timeout(FileDescriptor fd, String fn) throws android.system.ErrnoException {
+      requireValid(fd, fn);
+      Socket s = CONNECTIONS.get(fd);
+      if (s == null) throw new android.system.ErrnoException(fn, OsConstants.ENOTSOCK);
+      try {
+        return s.getSoTimeout();
+      } catch (java.net.SocketException e) {
+        throw new android.system.ErrnoException(fn, OsConstants.EBADF);
+      }
+    }
+
     @Implementation
     protected int poll(StructPollfd[] fds, int timeoutMs) throws android.system.ErrnoException {
       boolean any = false;
-      for (StructPollfd p : fds) any |= p.fd != null && BY_FD.containsKey(p.fd);
+      for (StructPollfd p : fds) any |= p.fd != null && (BY_FD.containsKey(p.fd) || CONNECTIONS.containsKey(p.fd));
       if (!any) return original(fds, timeoutMs);
       long end = timeoutMs < 0 ? Long.MAX_VALUE : System.nanoTime() + timeoutMs * 1_000_000L;
       while (true) {
@@ -781,6 +868,11 @@ public final class LocalSockets {
         for (StructPollfd p : fds) {
           p.revents = 0;
           Server s = p.fd == null ? null : BY_FD.get(p.fd);
+          if (s == null && p.fd != null && CONNECTIONS.containsKey(p.fd)) {
+            ours++;
+            p.revents = (short) SocketIo.poll(p.fd, p.events, 0);
+            if (p.revents != 0) ready++;
+          }
           if (s == null) continue;
           ours++;
           try {
@@ -799,10 +891,14 @@ public final class LocalSockets {
         if (ready > 0 || ours == 0) return ready;
         long left = end - System.nanoTime();
         if (left <= 0) return 0;
-        // One server waits on its selector; several take turns in short slices.
+        // One server waits on its selector, one connection in poll(2); several take turns in short slices.
         int slice = (int) Math.min(ours == 1 ? Integer.MAX_VALUE : 20, Math.max(1, left / 1_000_000L));
         for (StructPollfd p : fds) {
           Server s = p.fd == null ? null : BY_FD.get(p.fd);
+          if (s == null && p.fd != null && CONNECTIONS.containsKey(p.fd)) {
+            // In slices, so a close from another thread is seen: it leaves the number to the next file.
+            if (SocketIo.poll(p.fd, p.events, Math.min(slice, 100)) != 0 || ours == 1) break;
+          }
           if (s == null) continue;
           try {
             if (s.ready(timeoutMs < 0 && ours == 1 ? -1 : slice)) break;

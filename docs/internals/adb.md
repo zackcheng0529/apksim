@@ -88,13 +88,19 @@ servers bring their own Kotlin and AndroidX Test; its own package name and asset
 instrument` does; it outlives the adb stream that started it, and its receivers go when it finishes), `am broadcast`
 is ordered and prints the result code and data, `adb forward tcp:N localabstract:NAME` (or `tcp:PORT`) reaches an
 `android.net.LocalServerSocket` (`LocalSockets`: names on loopback ports, `Os.poll` on the server's descriptor, adb's
-connections from the shell uid 2000), and UiAutomation in a running instance reads the windows as in test runs and
+connections from the shell uid 2000; a connection's own descriptor, `LocalSocket.getFileDescriptor`, is a duplicate of
+the loopback socket's that closes with it, and `Os.poll`, `recvfrom` and `sendto` on it are the host's calls with
+Android's flags and errno numbers, `SocketIo`, since a server that bounds each read by a deadline reads that way; it
+was null, and agent-device's snapshot helper dropped every connection), and UiAutomation in a running instance reads the windows as in test runs and
 injects through the Host's input queue (`touch down|move|up X Y`, `key NAME`) without moving the clock: by
 `injectInputEvent`'s public overload and by the hidden one of three arguments (API 31), with a modifier told by either of
 its bits, and Num Lock and Caps Lock. An event that cannot be delivered (a second finger, hover, scroll, a mouse button, a code without a name) answers
 false and is logged once a reason. A second finger is not sent as `touch second-down` (#1108): that contact stays where it
 went down while an injected pinch moves both, so the app would get another gesture and the tool a true. A key that types is
-logged by its length (control-commands.md). `scripts/adb-check.py`
+logged by its length (control-commands.md). Not done: `recvfrom` and
+`sendto` on any descriptor but a LocalSocket's (ENOTSOCK), a LocalSocket's `SO_PEERCRED` through `Os`, and `Os.poll` once
+the peer has shut down only its output: a Mac says `POLLHUP` and drops `POLLOUT`, a device's Unix socket says `POLLIN` with
+`POLLOUT` still set. `scripts/adb-check.py`
 checks all of it with the test app project's `uiserver` module (CI: `ci-smoke.sh`), and with `--log FILE` what the
 injected events left in the instance's log; `-Dapksim.adbTrace=true` logs every service a client opens, with the text of an
 `input text` or `input keyevent`. Test APKs that target the app still run with `--instrument`, not over adb: they need

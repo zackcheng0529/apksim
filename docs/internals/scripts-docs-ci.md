@@ -338,6 +338,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `network-fixture.py` (record, replay and conditions against the test app, see "Network"), `package-release.sh`,
   `sign-macos-check.py` (offline tests for ticket retries, header detection and submission failures),
   `sign-macos.py` and `notarize-release.sh` (Developer ID signing, notarization and verification, releases-and-linux.md),
+  `release-local.sh` (a release's signing, draft and Homebrew cask on the owner's Mac; the same file, "Signing on the owner's Mac";
+  its image tags come from the `release-images.yml` workflow, which it starts),
   `promote-release.py` (a tag's release from main's candidate: `promote`, `candidate`, and its steps `mac`, `image`,
   `index`, `tag`, `check-image`), `promote-release-check.py` (CI quick check: it on a fake registry that wants a
   token and redirects blob reads, made-up runs and a made-up tarball, and `INERT` against release.yml's `paths-ignore`

@@ -64,6 +64,39 @@ def request(port, line):
         return f.readline().strip()
 
 
+def over_descriptor(port):
+    """The server goes on over the client's file descriptor: Os.recvfrom says EAGAIN and Os.poll times out while nothing
+    has come, then a line is read and answered with Os.recvfrom and Os.sendto, and closing it ends the connection."""
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as s:
+        s.sendall(b"descriptor\n")
+        f = s.makefile("r", encoding="utf-8")
+        if f.readline() != "ok\n":
+            fail("descriptor was not answered")
+        first = f.readline()
+        if first != "EAGAIN 0\n":
+            fail(f"an empty local socket's descriptor said {first!r}, not EAGAIN from recvfrom and 0 from poll")
+        text = "abc " * 5000  # more than one read
+        s.sendall((text + "\n").encode())
+        back = f.readline()
+        if back != text.upper() + "\n":
+            fail(f"over the descriptor {len(back)} characters came back of {len(text) + 1}: {back[:40]!r}")
+        if f.readline() != "":
+            fail("the connection stayed open after the server closed it")
+
+
+def socket_pair(port):
+    """What else a server may do with a socket whose descriptor it asked for: close a stream of it, send much or be cut
+    off in it, wait with a timeout, close it in another thread, and use it in an interrupted one."""
+    wrong = []
+    for name in ("stream-close", "send-all", "send-part", "send-dontwait", "close-while-sending", "read-timeout",
+                 "close-while-reading", "interrupt"):
+        said = request(port, f"sockets {name}")
+        if said != "ok":
+            wrong.append(f"{name}: {said}")
+    if wrong:
+        fail("a local socket with a descriptor: " + "; ".join(wrong))
+
+
 def screenrecord(serial):
     """`adb shell screenrecord --time-limit 2 /sdcard/F`: returns after the limit, the file pulls and is not empty."""
     t = time.time()
@@ -729,6 +762,8 @@ def main():
 
     port = int(adb(serial, "forward", "tcp:0", f"localabstract:{SOCKET}").strip())
     try:
+        over_descriptor(port)
+        socket_pair(port)
         adb(serial, "shell", "input", "tap", "130", "1690")  # the Home tab
         time.sleep(1)
         texts = request(port, "texts")
@@ -778,7 +813,7 @@ def main():
         fail("adb uninstall failed")
     if len(sys.argv) == 4:
         granting_install(serial, sys.argv[3])
-    print("adb check passed: uiautomator dump, install, am instrument, am broadcast, forward to a local socket,"
+    print("adb check passed: uiautomator dump, install, am instrument, am broadcast, forward to a local socket, its file descriptor,"
           " UiAutomation read, tap and typed keys, input swipe hold, clear-task, no-history and clear-top starts, deep links, pm list features, svc bluetooth, dumpsys, windows covered by dialogs, a view with nodes only while accessibility is on, UiAutomation's screenshot")
 
 

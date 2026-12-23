@@ -117,7 +117,7 @@ def missing(libs, names):
     return {lib: sorted(symbols & absent) for lib, symbols in sorted(imports.items()) if symbols & absent}
 
 
-def parse(d):
+def _dynamic(d):
     if d[:6] != b'\x7fELF\x02\x01':
         raise ValueError("expected a little-endian ELF64 library")
     phoff = struct.unpack_from('<Q', d, 32)[0]; phes, phn = struct.unpack_from('<HH', d, 54)
@@ -135,8 +135,22 @@ def parse(d):
         if tag == 0: break  # DT_NULL also terminates the loader's dependency walk.
         if tag == 1: needed.append(val)
         else: tags[tag] = val
-    strtab = v2o(tags[5]); symtab = v2o(tags[6])
+    strtab = v2o(tags[5])
+    if strtab is None:
+        raise ValueError("invalid string table")
     name = lambda o: d[strtab + o: d.index(b'\0', strtab + o)].decode('latin1')
+    return tags, needed, v2o, name
+
+
+def soname(d):
+    """The library's DT_SONAME, or None when it has none."""
+    tags, _, _, name = _dynamic(d)
+    return name(tags[14]) if 14 in tags and name(tags[14]) else None
+
+
+def parse(d):
+    tags, needed, v2o, name = _dynamic(d)
+    symtab = v2o(tags[6])
     # Symbol count from the relocations' max symbol index plus the hash table.
     n = 0
     if 4 in tags: n = struct.unpack_from('<I', d, v2o(tags[4]) + 4)[0]
@@ -150,7 +164,7 @@ def parse(d):
                 n = last + 1
             else: n = so
         else: raise ValueError("no DT_HASH or DT_GNU_HASH: the symbol count is unknown")
-    if symtab is None or strtab is None or n > (len(d) - symtab) // 24:
+    if symtab is None or n > (len(d) - symtab) // 24:
         raise ValueError("invalid symbol table")
     und = []; defd = []; weak = set()
     for i in range(1, n):
@@ -169,15 +183,22 @@ def main():
         print('==', apk.split('/')[-1])
         z = zipfile.ZipFile(apk)
         libs = {}
+        available = set()
         for e in z.namelist():
             if e.startswith('lib/arm64-v8a/') and e.endswith('.so'):
-                try: libs[e.split('/')[-1]] = parse(z.read(e))
+                try:
+                    data = z.read(e)
+                    name = e.split('/')[-1]
+                    libs[name] = parse(data)
+                    available.add(name)
+                    sn = soname(data)
+                    if sn: available.add(sn)
                 except Exception as ex: print('  UNREADABLE', e, ex)
         provided = set(s for v in libs.values() for s in v[2])
         allimp = collections.Counter()
         for k, (need, und, defd, weak) in sorted(libs.items()):
             ext = [u for u in und if u not in provided]
-            print(f'  {k}: needs {[x for x in need if x not in libs]} imports {len(und)}, unresolved in APK {len(ext)}')
+            print(f'  {k}: needs {[x for x in need if x not in available]} imports {len(und)}, unresolved in APK {len(ext)}')
             allimp.update(ext)
         print('  total distinct external symbols:', len(allimp))
         print('  ', ' '.join(sorted(allimp)))

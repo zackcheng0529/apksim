@@ -305,7 +305,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
     and their kin (the app's user and group, not the Mac's or the image's), `gethostname` (Mac: "localhost"), and every stdio function that
     takes a `FILE`, for code that has `stdin` as `&__sF[0]` (`fgets` read through it as a FILE). The Mac's
     `sendfile`, `accept4`, `getnameinfo`, `getifaddrs`, `mkostemp`, `lseek`'s SEEK_DATA and SEEK_HOLE, and a few names macOS lacks
-    (`ftruncate64`, `pread64`, `memalign`, `getrandom`, `eventfd_read`). An app's `fclose` or `freopen` of a standard stream
+    (`ftruncate64`, `pread64`, `pwrite64`, `preadv64`, `pwritev64`, `memalign`, `getrandom`, `eventfd_read`). An app's `fclose` or `freopen` of a standard stream
     leaves the process's own open. `hsearch` (macOS's `hdestroy` frees the app's keys), `popen` and `fopen` with "e"
     (macOS refuses it, or ignores it), `get_crc_table` (64-bit entries there), `strchrnul` (macOS 15.4), `syslog` on Linux.
   - *Locale* (`bionic_wchar.c`, both hosts): the process's is the user's. In a UTF-8 one macOS's `isalpha(0xe9)` and
@@ -362,8 +362,21 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   app read through: issue 897, `glGetStringi` then `strlen`; a `while (glGetError())` without end), each importing
   library took a slot of its own, and past the last (512 then) the import was NULL. Checks: `scripts/native-stubs-check.py` (the
   library loaded in Python; first in `native-loader-check.sh`), `missingfixture.c` / `NativeLoaderTest.missingImportsFailAsTheFunctionDoes`.
+- `DT_SONAME` (`elfloader.c`, `bionic_common.c`, `scripts/so-imports.py`, `scripts/compat.py`): APKs only package
+  `*.so` files under `lib/<abi>/`, while cross-compiled libraries can embed a versioned `DT_SONAME` (e.g.
+  `libfoo.so` with `DT_SONAME` `libfoo.so.1`) referenced by another library's `DT_NEEDED` or `dlopen`. `elfloader.c`
+  saves `DT_SONAME` on `Module.soname`, and `loaded_in` matches bare names (`DT_NEEDED`, bare `dlopen`, `needed_by`,
+  `local_group`) against already-loaded libraries by filename first and then `DT_SONAME` (picking the first-loaded
+  module on duplicates, matching bionic). On-disk search stays strictly by filename (no directory scan by `DT_SONAME`,
+  so missing preloads still fail as on Android). Path loads (`load_in` and `dlopen` with `/`, in both app and plugin
+  spaces, including under `RTLD_NOLOAD`) deduplicate by `(dev, ino)` or load path via `loaded_file_in`/`elf_loaded_file`
+  and never match by `DT_SONAME`. `compat.py` and `so-imports.py` include packaged `DT_SONAME`s in the set of available ABI
+  libraries so `apksim compat` does not misreport them as missing dependencies. `sonamefixture.c` /
+  `NativeLoaderTest.dtNeededAndDlopenMatchLoadedLibrariesBySoname`, `DexLoadingTest.aPluginsPathDlopenDistinguishesDirectories`,
+  and `scripts/compat-check.py` check these paths.
 - `dlopen` (`bionic_common.c`) fails for a library that is not there: NULL, with bionic's message in `dlerror`. In
-  order: a loaded library of that base name; the APK's own; a handle for the NDK's public libraries (`is_system_lib`; by
+  order: for bare names, a loaded library matching that filename or `DT_SONAME`; for paths containing `/`, a loaded
+  library matching that file's `(dev, ino)` or load path; the APK's own; a handle for the NDK's public libraries (`is_system_lib`; by
   name, or under /system or /apex), whose `dlsym` finds the shim's and host's functions ahead of an app library's of the
   same name. `RTLD_NOLOAD` (4) loads nothing. Libraries nothing here implements a function of
   (`elf_system_lib`: Vulkan, AAudio by default, OpenSL ES, OpenMAX AL, NNAPI, media, camera2, AMidi, binder, ICU, sync,

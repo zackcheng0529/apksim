@@ -44,9 +44,9 @@ and `so-imports.py`. The packagers run `so-imports.py --loader-tables mac|linux`
 binds (the shims' names and the census's `host-same` ones, per ABI) and the system library names, from the C sources and
 `scripts/native-census.tsv`, in `scripts/compat-loader.json`. A source checkout reads them directly.
 `.github/workflows/release.yml` builds a release candidate on every push to `main` that changes more than the docs, and
-a `v*` tag makes the *draft* release out of it ("Releases from candidates" below); publishing the draft pushes
-`packaging/homebrew/apksim.rb` (filled in) to the `aglose/homebrew-apksim` tap
-as `Casks/apksim.rb` (it pushes with the `TAP_DEPLOY_KEY` secret: a deploy key with write access to the tap only); users run
+a `v*` tag makes the *draft* release out of it ("Releases from candidates" below); `packaging/homebrew/apksim.rb`
+(filled in) goes to the `aglose/homebrew-apksim` tap as `Casks/apksim.rb` once the draft is published, by
+`scripts/release-local.sh tap` ("Signing on the owner's Mac" below) or, without `RELEASE_SIGNING=local`, by the `tap` job (it pushes with the `TAP_DEPLOY_KEY` secret: a deploy key with write access to the tap only); users run
 `brew install aglose/apksim/apksim`. The full name adds the tap and trusts that one cask (Homebrew's `trust_fully_qualified_items!`):
 in a terminal it asks y/n once (from 7.0.21), reading single keys, so commands to paste after it go on the same line with `&&`. Checked with Homebrew
 7.0.22 in a fresh prefix and home folder; afterwards `brew upgrade apksim` works by the short name. The bare `brew install apksim` first
@@ -84,9 +84,44 @@ copy with the client signature removed. Apple accepted the test ZIP without issu
 the ticket check after unpacking the local tarball. The read-only copy with quarantine set reached first frame
 through a symlink with a canonical APK path (a path containing `/../` failed adding the APK asset path).
 
+### Signing on the owner's Mac
+
+How releases are made since 0.103.0, whose signing job GitHub dropped three times for want of a Mac ("not acquired by
+Runner of type hosted"). The repository variable `RELEASE_SIGNING=local` makes release.yml skip `notarize`,
+`promoted-draft` and `tap`; the tag's run still promotes main's candidate and runs the legs on the images, all on
+Linux. From a checkout of the tag:
+- `scripts/release-local.sh draft VERSION [NOTES.md]` waits for the `promote` job, downloads its `promoted-dist`
+  artifact, signs and notarizes it (`notarize-release.sh --local`: the login keychain's one Developer ID Application
+  identity and the notary profile `apksim-notary`), runs the same `--verify` as the workflow (tickets, quarantine, a
+  read-only install's first frame), makes the draft, then starts `release-images.yml` on the tag and waits for it.
+  `release-images.yml` (Linux, about a minute) takes the digests from the run's `promoted-images` artifact, checks
+  each image's version and tags `VERSION-amd64`, `VERSION-arm64` and `VERSION`, only while the release is a draft:
+  a published version's tags never move. The registry is written by the workflow's token, so the Mac needs none.
+- `scripts/release-local.sh tap VERSION`, after publishing, checks the public download as the `tap` job does
+  (`--tickets`) and pushes the cask, only for the latest release and with the noreply address.
+
+It works in `~/.cache/apksim-release/VERSION` (`APKSIM_RELEASE_DIR`), about 1 GB to delete afterwards. A failed `draft`
+is run again: a package signed and checked for the same commit and run is kept, never one of a tag that was moved since.
+Publish only once `draft` has said that the draft is ready: `:latest` needs the version's image tags, and
+`release-images.yml` tags nothing for a published release.
+
+The credentials stay in the login keychain, never in the repository's secrets. What keeps workflows from them is that a
+self-hosted job runs in a virtual machine of its own, or as a separate user that holds no keys (docs/startup-gate.md "A
+self-hosted Mac"); that `--local` refuses
+to run in a workflow only stops an accident. Candidates and tags are still packaged on GitHub's machines. One thing is
+weaker than on GitHub: `--verify` launches the packaged app, in apksim's sandbox, on the Mac that has the identity, where
+the workflow removes its keychain first. Signing 0.103.0 this way took about 7 minutes from the promoted package to the checked one.
+
+Without the variable everything is signed on GitHub as below, and so is a package built from the tag because its
+promotion failed. To go back for one release: `gh variable delete RELEASE_SIGNING`, then rerun the whole tag run
+(`gh run rerun RUN`) while it has no release.
+
+`gh workflow run release-images.yml -f version=0.0.0-dryrun.SHA7 -f run=RUN -f check-only=true` checks the images of a
+manual `promote` run of release.yml and tags nothing.
+
 ### Release signing in Actions
 
-Only a push of a release tag runs `notarize` on a hosted Mac. Restrict the `mac-signing` environment
+Only a push of a release tag runs `notarize` on a hosted Mac, and not with `RELEASE_SIGNING=local` (above). Restrict the `mac-signing` environment
 to tags matching `v*`. Its four environment secrets are `MAC_CERTIFICATE` (base64 of a password-protected
 PKCS#12 export containing one Developer ID Application certificate and private key),
 `MAC_CERTIFICATE_PASSWORD`, `MAC_APPLE_ID` and `MAC_APP_PASSWORD` (a dedicated app-specific password).

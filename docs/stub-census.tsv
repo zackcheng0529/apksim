@@ -6066,7 +6066,7 @@ libcore.io.Linux	readNoThrow	(Ljava/io/FileDescriptor;[BII)I	unshadowed	public
 libcore.io.Linux	readlink	(Ljava/lang/String;)Ljava/lang/String;	shadowed-by dev.apksim.LocalSockets$ShadowSimLinux	public
 libcore.io.Linux	readv	(Ljava/io/FileDescriptor;[Ljava/lang/Object;[I[I)I	shadowed-by dev.apksim.LocalSockets$ShadowSimLinux	public
 libcore.io.Linux	realpath	(Ljava/lang/String;)Ljava/lang/String;	shadowed-by dev.apksim.LocalSockets$ShadowSimLinux	public
-libcore.io.Linux	recvfromBytes	(Ljava/io/FileDescriptor;Ljava/lang/Object;IIILjava/net/InetSocketAddress;)I	unshadowed	internal
+libcore.io.Linux	recvfromBytes	(Ljava/io/FileDescriptor;Ljava/lang/Object;IIILjava/net/InetSocketAddress;)I	shadowed-by dev.apksim.LocalSockets$ShadowSimLinux	internal
 libcore.io.Linux	recvfromNoThrow	(Ljava/io/FileDescriptor;[BIIILjava/net/InetSocketAddress;)I	unshadowed	public
 libcore.io.Linux	recvmsg	(Ljava/io/FileDescriptor;Landroid/system/StructMsghdr;I)I	unshadowed	public
 libcore.io.Linux	recvmsgNoThrow	(Ljava/io/FileDescriptor;Landroid/system/StructMsghdr;I)I	unshadowed	public
@@ -6075,8 +6075,8 @@ libcore.io.Linux	removexattr	(Ljava/lang/String;Ljava/lang/String;)V	shadowed-by
 libcore.io.Linux	rename	(Ljava/lang/String;Ljava/lang/String;)V	shadowed-by dev.apksim.LocalSockets$ShadowSimLinux	public
 libcore.io.Linux	sendfile	(Ljava/io/FileDescriptor;Ljava/io/FileDescriptor;Landroid/system/Int64Ref;J)J	shadowed-by dev.apksim.LocalSockets$ShadowSimLinux	public
 libcore.io.Linux	sendmsg	(Ljava/io/FileDescriptor;Landroid/system/StructMsghdr;I)I	unshadowed	public
-libcore.io.Linux	sendtoBytes	(Ljava/io/FileDescriptor;Ljava/lang/Object;IIILjava/net/InetAddress;I)I	unshadowed	internal
-libcore.io.Linux	sendtoBytes	(Ljava/io/FileDescriptor;Ljava/lang/Object;IIILjava/net/SocketAddress;)I	unshadowed	internal
+libcore.io.Linux	sendtoBytes	(Ljava/io/FileDescriptor;Ljava/lang/Object;IIILjava/net/InetAddress;I)I	shadowed-by dev.apksim.LocalSockets$ShadowSimLinux	internal
+libcore.io.Linux	sendtoBytes	(Ljava/io/FileDescriptor;Ljava/lang/Object;IIILjava/net/SocketAddress;)I	shadowed-by dev.apksim.LocalSockets$ShadowSimLinux	internal
 libcore.io.Linux	setegid	(I)V	shadowed-by dev.apksim.LocalSockets$ShadowSimLinux	public
 libcore.io.Linux	setenv	(Ljava/lang/String;Ljava/lang/String;Z)V	unshadowed	public
 libcore.io.Linux	seteuid	(I)V	shadowed-by dev.apksim.LocalSockets$ShadowSimLinux	public

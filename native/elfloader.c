@@ -36,6 +36,7 @@
 #define DT_RELA 7
 #define DT_RELASZ 8
 #define DT_INIT 12
+#define DT_SONAME 14
 #define DT_JMPREL 23
 #define DT_INIT_ARRAY 25
 #define DT_INIT_ARRAYSZ 27
@@ -188,11 +189,14 @@ void *elf_find_global(const char *name) {
 // with no Module (system ones) are left out: the shim has their symbols. At most GROUP_MAX: a group past that (no
 // app comes near it) is cut short, and a symbol only its tail defines falls through to the shim and host libraries.
 enum { GROUP_MAX = 256 };
-static Module *loaded_in(uint64_t space, const char *basename) {
+static Module *loaded_in(uint64_t space, const char *name) {
+  Module *by_name = NULL, *by_soname = NULL;
   for (Module *m = modules; m; m = m->next) {
-    if (m->space == space && !strcmp(m->name, basename)) return m;
+    if (m->space != space) continue;
+    if (!strcmp(m->name, name)) by_name = m;
+    if (m->soname[0] && !strcmp(m->soname, name)) by_soname = m;
   }
-  return NULL;
+  return by_name ? by_name : by_soname;
 }
 
 // The library a DT_NEEDED name of m's means: its own loader's, else the app's.
@@ -1039,7 +1043,32 @@ void elf_set_move_shared_data(int on) { move_shared_data = on; }
 
 void elf_set_search_dir(const char *dir) { strlcpy(search_dir, dir, sizeof search_dir); }
 
-Module *elf_loaded(const char *basename) { return loaded_in(0, basename); }
+Module *elf_loaded_in(uint64_t space, const char *name) {
+  pthread_mutex_lock(&load_lock);
+  Module *m = loaded_in(space, name);
+  pthread_mutex_unlock(&load_lock);
+  return m;
+}
+
+Module *elf_loaded(const char *basename) { return elf_loaded_in(0, basename); }
+
+static Module *loaded_file_in(uint64_t space, const char *path) {
+  struct stat st;
+  int has_st = !stat(path, &st);
+  for (Module *m = modules; m; m = m->next) {
+    if (m->space != space) continue;
+    if (has_st && m->file_dev == (uint64_t)st.st_dev && m->file_ino == (uint64_t)st.st_ino) return m;
+    if (m->path && !strcmp(m->path, path)) return m;
+  }
+  return NULL;
+}
+
+Module *elf_loaded_file(uint64_t space, const char *path) {
+  pthread_mutex_lock(&load_lock);
+  Module *m = loaded_file_in(space, path);
+  pthread_mutex_unlock(&load_lock);
+  return m;
+}
 
 static Module *load_in(uint64_t space, const char *path, char *err, size_t errlen);
 
@@ -1049,6 +1078,7 @@ Module *elf_load_for(uint64_t space, const char *path, char *err, size_t errlen)
 
 static void free_module(Module *m) {
   free(m->dir);
+  free(m->path);
   free(m->phdr_copy);
   free(m);
 }
@@ -1058,17 +1088,7 @@ static Module *load_in(uint64_t space, const char *path, char *err, size_t errle
   Module *result = NULL;
   const char *base_name = strrchr(path, '/');
   base_name = base_name ? base_name + 1 : path;
-  struct stat st;
-  if (!space) {
-    if ((result = elf_loaded(base_name))) goto done;
-  } else if (!stat(path, &st)) {
-    for (Module *m = modules; m; m = m->next) {
-      if (m->space == space && m->file_dev == (uint64_t)st.st_dev && m->file_ino == (uint64_t)st.st_ino) {
-        result = m;
-        goto done;
-      }
-    }
-  }
+  if ((result = loaded_file_in(space, path))) goto done;
   if (init_arena()) {
     snprintf(err, errlen, "cannot reserve address space");
     goto done;
@@ -1079,6 +1099,7 @@ static Module *load_in(uint64_t space, const char *path, char *err, size_t errle
     else snprintf(err, errlen, APK_ENTRY " cannot be opened: %s", base_name, strerror(errno));
     goto done;
   }
+  struct stat st;
   fstat(fd, &st);
   uint8_t *file = mmap(NULL, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
   if (file == MAP_FAILED || memcmp(file, "\177ELF", 4) || file[4] != 2 || *(uint16_t *)(file + 18) != ELF_MACHINE) {
@@ -1172,6 +1193,7 @@ static Module *load_in(uint64_t space, const char *path, char *err, size_t errle
   strlcpy(m->name, base_name, sizeof m->name);
   m->space = space;
   if (space) m->dir = strndup(path, base_name > path ? (size_t)(base_name - path - 1) : 0);
+  m->path = strdup(path);
   m->file_dev = (uint64_t)st.st_dev;
   m->file_ino = (uint64_t)st.st_ino;
   m->base = base;
@@ -1261,13 +1283,15 @@ static Module *load_in(uint64_t space, const char *path, char *err, size_t errle
 
   const uint64_t *d = (const uint64_t *)at(m, base + dyn->vaddr);
   m->dynamic = d;
-  uint64_t rela = 0, relasz = 0, jmprel = 0, pltsz = 0, relr = 0, relrsz = 0, arela = 0, arelasz = 0, init = 0, inita = 0, initasz = 0;
+  uint64_t rela = 0, relasz = 0, jmprel = 0, pltsz = 0, relr = 0, relrsz = 0, arela = 0, arelasz = 0, init = 0, inita = 0, initasz = 0, soname = 0;
+  int has_soname = 0;
   for (const uint64_t *e = d; e[0] != DT_NULL; e += 2) {
     switch (e[0]) {
       case DT_STRTAB: m->strtab = (const char *)at(m, base + e[1]); break;
       case DT_SYMTAB: m->symtab = (const void *)at(m, base + e[1]); break;
       case DT_HASH: m->sysv_hash = (const uint32_t *)at(m, base + e[1]); break;
       case DT_GNU_HASH: m->gnu_hash = (const uint32_t *)at(m, base + e[1]); break;
+      case DT_SONAME: soname = e[1]; has_soname = 1; break;
       case DT_RELA: rela = e[1]; break;
       case DT_RELASZ: relasz = e[1]; break;
       case DT_JMPREL: jmprel = e[1]; break;
@@ -1281,6 +1305,7 @@ static Module *load_in(uint64_t space, const char *path, char *err, size_t errle
       case DT_INIT_ARRAYSZ: initasz = e[1]; break;
     }
   }
+  if (has_soname && m->strtab && m->strtab[soname]) strlcpy(m->soname, m->strtab + soname, sizeof m->soname);
   for (int i = 0; i < phnum; i++) {
     if (ph[i].type == PT_TLS) {
       m->tls_image = (const void *)at(m, base + ph[i].vaddr);
@@ -1292,6 +1317,7 @@ static Module *load_in(uint64_t space, const char *path, char *err, size_t errle
   for (const uint64_t *e = d; e[0] != DT_NULL; e += 2) {
     if (e[0] != DT_NEEDED) continue;
     const char *dep = m->strtab + e[1];
+    if (!strcmp(dep, m->name) || (m->soname[0] && !strcmp(dep, m->soname))) continue;
     // Without a GLES library the EGL calls are stubs, and Impeller goes on with an invalid config after they fail,
     // then crashes in libflutter (#845). Refuse only the engine that needs native EGL: merely packaging Flutter or
     // using Java's EGL is harmless. It always draws with GL, so the library is loaded here to know that it can be.
@@ -1316,9 +1342,14 @@ static Module *load_in(uint64_t space, const char *path, char *err, size_t errle
           goto dep_failed;
         }
       }
+      if (system == ELF_SYSTEM || loaded_in(0, dep)) continue;
       snprintf(dep_path, sizeof dep_path, "%s/%s", search_dir, dep);
       // The APK's own copy of one nothing here implements goes ahead of stubs, as it does on a device.
-      if (system == ELF_SYSTEM || elf_loaded(dep) || (system && access(dep_path, F_OK))) continue;
+      if (access(dep_path, F_OK)) {
+        if (system) continue;
+        snprintf(err, errlen, APK_ENTRY " is not in the APK", dep);
+        goto dep_failed;
+      }
       if (elf_load(dep_path, err, errlen)) continue;
     }
   dep_failed:
@@ -1388,8 +1419,7 @@ static Module *load_in(uint64_t space, const char *path, char *err, size_t errle
       munmap(file, st.st_size);
       if (modules == m) {
         modules = m->next;
-        free(m->phdr_copy);
-        free(m);
+        free_module(m);
         release_range(base, total, page);
       }
       goto done;

@@ -19,6 +19,8 @@
 #   promoting fails, the tag builds and checks everything itself as before, and `push` and `draft` push
 #   ghcr.io/aglose/apksim:VERSION-amd64, VERSION-arm64 and VERSION (the two together, so a pull gets the host's own)
 #   and make the draft only once both images passed every leg and the Mac package passed notarization and verification.
+# - The repository variable RELEASE_SIGNING=local leaves signing, the draft and the tap to scripts/release-local.sh on the
+#   owner's Mac, and the image tags to release-images.yml, which it starts: a release then needs no hosted Mac.
 # - Publishing the draft (by hand, after reading its notes) moves :latest to it (`image-latest`) and runs `tap`, which
 #   writes packaging/homebrew/apksim.rb with the release's version and checksum into the aglose/homebrew-apksim tap, so
 #   `brew install aglose/apksim/apksim` gets it. It pushes with the
@@ -114,22 +116,42 @@ jobs:
         if: steps.promote.outcome == 'success' && startsWith(github.ref, 'refs/tags/v')
         with:
           name: promoted-dist
+          overwrite: true  # the whole run started again
           path: dist/
           if-no-files-found: error
           compression-level: 0
-          retention-days: 2
+          retention-days: 7
+      # What release-images.yml tags when the Mac package is signed on the owner's Mac.
+      - name: The promoted images' digests
+        if: steps.promote.outcome == 'success'
+        env:
+          DIGESTS: ${{ steps.promote.outputs.digest-amd64 }} ${{ steps.promote.outputs.digest-arm64 }} ${{ steps.promote.outputs.index }}
+        run: |
+          set -- $DIGESTS; [ $# = 3 ]
+          mkdir images; printf 'amd64 %s\narm64 %s\nindex %s\n' "$@" | tee images/digests
+      - uses: actions/upload-artifact@v4
+        if: steps.promote.outcome == 'success'
+        with:
+          name: promoted-images
+          overwrite: true  # the whole run started again
+          path: images/digests
+          if-no-files-found: error
+          retention-days: 7
       - name: Build from the tag instead
         if: steps.promote.outcome != 'success'
         run: echo "::warning::Promotion failed. Building from the tag instead."
 
   # Only tagged releases can use this environment. Never run the packaged software
   # while the signing keychain is installed or signing credentials are in scope.
+  # With the repository variable RELEASE_SIGNING=local a promoted package is signed on the owner's Mac instead
+  # (scripts/release-local.sh), which makes the draft too: GitHub had no Mac for hours at v0.103.0. This job and
+  # `promoted-draft` are then skipped. A package built from the tag is always signed here.
   notarize:
     needs: [promote, package]
     if: >-
       ${{ !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') &&
           needs.promote.result == 'success' &&
-          (needs.promote.outputs.promoted == 'true' || needs.package.result == 'success') }}
+          ((needs.promote.outputs.promoted == 'true' && vars.RELEASE_SIGNING != 'local') || needs.package.result == 'success') }}
     runs-on: macos-15
     environment: mac-signing
     timeout-minutes: 90
@@ -285,6 +307,7 @@ jobs:
       - name: Check release scripts
         run: |
           bash -n scripts/notarize-release.sh
+          bash -n scripts/release-local.sh
           python3 -I scripts/sign-macos-check.py
       - name: Package
         run: scripts/package-release.sh "$VERSION" dist
@@ -803,8 +826,9 @@ jobs:
           echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           docker buildx imagetools create -t "$IMAGE:latest" "$IMAGE:${TAG#v}"
 
+  # With RELEASE_SIGNING=local, `scripts/release-local.sh tap VERSION` does this on the owner's Mac.
   tap:
-    if: github.event_name == 'release'
+    if: github.event_name == 'release' && vars.RELEASE_SIGNING != 'local'
     permissions:
       contents: read
     runs-on: macos-15

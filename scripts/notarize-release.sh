@@ -1,6 +1,8 @@
 #!/bin/bash
-# Sign a tag's dist in a disposable GitHub-hosted runner. --verify tests the
-# result without secrets. --tickets checks a published download without its APK.
+# Sign a tag's dist in a disposable GitHub-hosted runner, or with --local on the
+# owner's Mac with the identity and notary profile of its login keychain
+# (scripts/release-local.sh). --verify tests the result without secrets.
+# --tickets checks a published download without its APK.
 set -euo pipefail
 version=${1:?version}
 dist=${2:?dist directory}
@@ -11,6 +13,10 @@ case "$mode" in
     [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted && "${GITHUB_REF:-}" == "refs/tags/v$version" ]] || exit 1
     : "${MAC_CERTIFICATE:?missing signing certificate}" "${MAC_CERTIFICATE_PASSWORD:?missing certificate password}"
     : "${MAC_APPLE_ID:?missing Apple ID}" "${MAC_APP_PASSWORD:?missing app-specific password}"
+    ;;
+  --local)
+    # Never in a workflow: a self-hosted runner's jobs must not reach the login keychain.
+    [[ -z "${GITHUB_ACTIONS:-}" ]] || { echo "--local is for a terminal, not a workflow" >&2; exit 1; }
     ;;
   --verify|--tickets) ;;
   *) exit 1 ;;
@@ -47,6 +53,25 @@ if [[ "$mode" != --tickets ]]; then check_sum "$apk"; fi
 tar -xzpf "$archive" -C "$tmp"
 tree="$tmp/$name"
 [[ "$(cat "$tree/work/release")" == "$version" ]]
+# The owner's name of each entry is the hosted runner's, whoever signs: a tarball says who packed it.
+repack() {
+  COPYFILE_DISABLE=1 tar -C "$tmp" --uname runner --gname staff -czf "$archive.tmp" "$name"
+  mv "$archive.tmp" "$archive"
+  shasum -a 256 "$archive" "$apk" > SHA256SUMS
+}
+# The one Developer ID Application identity's hash, in the keychain given or the search list.
+find_identity() {
+  local found
+  found=$(security find-identity -v -p codesigning "$@" | awk '/"Developer ID Application:/{print $2}' | sort -u)
+  [[ "$found" =~ ^[A-Fa-f0-9]{40}$ ]] || { echo "expected one Developer ID Application identity" >&2; return 1; }
+  printf '%s\n' "$found"
+}
+if [[ "$mode" == --local ]]; then
+  identity=$(find_identity)
+  python3 -I "$script" "$tree" --identity "$identity" --profile "${APKSIM_NOTARY_PROFILE:-apksim-notary}"
+  repack
+  exit 0
+fi
 if [[ "$mode" != --sign ]]; then
   python3 -I "$script" "$tree" --already-signed --check-notarization
   if [[ "$mode" == --verify ]]; then
@@ -83,13 +108,10 @@ rm "$tmp/identity.p12"
 security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
 restore_search_list=1
 security list-keychains -d user -s "$keychain" ${original[@]+"${original[@]}"}
-identity=$(security find-identity -v -p codesigning "$keychain" | awk '/"Developer ID Application:/{print $2}')
-[[ "$identity" =~ ^[A-Fa-f0-9]{40}$ ]] || { echo "expected one Developer ID Application identity" >&2; exit 1; }
+identity=$(find_identity "$keychain")
 team=$(security find-identity -v -p codesigning "$keychain" | sed -nE 's/.*Developer ID Application: .*\(([A-Z0-9]{10})\)".*/\1/p')
 [[ "$team" =~ ^[A-Z0-9]{10}$ ]]
 xcrun notarytool store-credentials release --keychain "$keychain" --apple-id "$MAC_APPLE_ID" \
   --team-id "$team" --password "$MAC_APP_PASSWORD" --validate
 python3 -I "$script" "$tree" --identity "$identity" --profile release --keychain "$keychain"
-COPYFILE_DISABLE=1 tar -C "$tmp" -czf "$archive.tmp" "$name"
-mv "$archive.tmp" "$archive"
-shasum -a 256 "$archive" "$apk" > SHA256SUMS
+repack

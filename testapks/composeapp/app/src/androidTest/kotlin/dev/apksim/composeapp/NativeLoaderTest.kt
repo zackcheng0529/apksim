@@ -145,6 +145,49 @@ class NativeLoaderTest {
     assertEquals(Result.success(77), value.get())
   }
 
+  // Packaged libraries whose DT_SONAME differs from their filename (e.g. libfoo.so with DT_SONAME libfoo.so.1):
+  // bare names (DT_NEEDED, bare dlopen) match already-loaded libraries by DT_SONAME (oldest/first-loaded winning on
+  // duplicates), on-disk lookup is strictly by filename (no directory scan), and path loads deduplicate by file/inode
+  // rather than matching another library's DT_SONAME.
+  @Test fun dtNeededAndDlopenMatchLoadedLibrariesBySoname() {
+    SonameFixture.loadDep1ThenUser1()
+    assertEquals(43, SonameFixture.user1Value())
+    assertEquals(42, SonameFixture.dlopenLoadedBySoname())
+    // Duplicate DT_SONAME: the first-loaded library wins, matching bionic.
+    SonameFixture.loadDep1Dup()
+    assertEquals(42, SonameFixture.dlopenLoadedBySoname())
+    // Unloaded libraries are not discovered on disk by DT_SONAME (matching bionic).
+    assertEquals(1, SonameFixture.dlopenUnloadedBySoname())
+    assertThrows(UnsatisfiedLinkError::class.java) { SonameFixture.loadUser2Only() }
+    // Once preloaded by filename, DT_NEEDED and dlopen find it by DT_SONAME without double-init.
+    SonameFixture.loadDep2()
+    SonameFixture.loadUser2Only()
+    assertEquals(99, SonameFixture.user2Value())
+    assertEquals(99, SonameFixture.dlopenDep2BySoname())
+    assertEquals(1, SonameFixture.dep2Inits())
+    SonameFixture.loadDep2()
+    assertEquals(1, SonameFixture.dep2Inits())
+    // Path loads must not match another library's DT_SONAME: libsonameclash_v2.so carries DT_SONAME libsonameclash.so,
+    // yet loading sonameclash must still map libsonameclash.so and run its JNI_OnLoad.
+    SonameFixture.loadClashV2()
+    assertEquals(2, SonameFixture.clashV2Value())
+    assertFalse(SonameFixture.clashRealOnLoadRan)
+    val dir = InstrumentationRegistry.getInstrumentation().targetContext.applicationInfo.nativeLibraryDir
+    val clashPath = dir?.let { File(it, "libsonameclash.so") }
+    if (clashPath != null && clashPath.isFile) {
+      assertEquals(0, SonameFixture.dlopenClashSource(clashPath.path, true))
+    }
+    assertEquals(0, SonameFixture.dlopenClashSource("/data/app/fake/lib/arm64/libsonameclash.so", true))
+    SonameFixture.loadClash()
+    assertTrue(SonameFixture.clashRealOnLoadRan)
+    assertEquals(1, SonameFixture.clashValue())
+    if (clashPath != null && clashPath.isFile) {
+      assertEquals(1, SonameFixture.dlopenClashSource(clashPath.path, true))
+    }
+    assertEquals(1, SonameFixture.dlopenClashSource("/data/app/fake/lib/arm64/libsonameclash.so", true))
+    assertEquals(1, SonameFixture.dlopenClashSource("libsonameclash.so", true))
+  }
+
   // dlsym(RTLD_NEXT) from an interposer (a library defining __cxa_throw or getpagesize that forwards to the real one):
   // the next definition, never the caller's own (issue 875: apksim's returned it, and the call recursed until the
   // stack overflowed). In a dependency of the caller, in a dependency of that, in a library opened RTLD_GLOBAL after
