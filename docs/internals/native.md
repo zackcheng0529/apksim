@@ -651,9 +651,16 @@ native code (issues 899 and 1010), which makes its context and draws into a view
 - *Opaque means opaque*: an RGBX buffer, and any frame for an opaque SurfaceView or TextureView (the default for both), is handed over with its alpha
   set to 255 (`covers`), as players leave X at 0 and a game may clear to alpha 0. `Bitmap.setHasAlpha(false)` alone did not do: the pixels were copied
   with the alpha they had. It is done in the loop that turns the frame over, which takes no longer for it (0.24 ms for 822x1782).
-- *A window surface is a pbuffer* of the window's size. `eglSwapBuffers` reads it back (`glReadPixels`, the context's state left as it was), turns it over, posts it,
+- *A window surface is a pbuffer* of the window's size. `eglSwapBuffers` reads it back (`glReadPixels`, the context's state left as it was, the app's own pixel pack buffer too), turns it over, posts it,
   waits for the display's next frame (`--max-fps`; not in a test run or at swap interval 0) and takes the window's new size, if it has one. Surfaces and windows are counted, as a surface can be destroyed while another thread swaps it. The last user destroys the pbuffer (unless the display ended first): a swap that
   takes the window's new size after `eglDestroySurface` has put a new one there, which leaked, and destroyed the old one twice (EGL_BAD_SURFACE after a swap that succeeded).
+- *The frame is read through a pixel pack buffer* in a GLES 3 context (`read_frame`; one buffer a surface, made in the context that swaps, deleted with the
+  surface where that context is current, else with the context). Read straight into memory, Metal's driver unpacked its compressed render target on the
+  thread that swaps (`AGX::Texture::readRegion` under ANGLE's `getBytes`, 80% of a Flutter raster thread's samples): 3.5 ms for each million pixels. Through
+  the buffer the GPU copies it out, and the thread's share is one pass over mapped memory that turns the rows over, sets the alpha and writes into the frame.
+  Measured on the Flutter fixture's animation, frames a second before and after, headless: 2560x1600 70 and 120 (in a busier minute 100), 1644x3564 48 and 120,
+  1920x1080 116 and 120, 822x1782 120 and 120. A GLES 2 context, or a map that fails, reads as before. `flutter-check.py` `pace_large`; the fixture's window
+  case holds a pack buffer of its own across the swaps.
 - *What differs from ANGLE's own answer*: one display (ANGLE's Metal one), whose users are counted as by Android's libEGL (`gles_initialize`, `gles_terminate` in jnigraphics.c, for Java's EGL14 too, on both hosts):
   only the last `eglTerminate` reaches the library, and it frees the contexts and window surfaces that are left (a thread that ends lets go of its context first, by a pthread key older than ANGLE's, `thread_ended`: ANGLE on a Mac hears nothing of it, and does not end a display with a context current;
   the destructors of an app's own keys come after, and their GL calls answer as with no context);

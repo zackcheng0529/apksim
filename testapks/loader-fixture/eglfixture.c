@@ -331,8 +331,11 @@ static const char *window(JNIEnv *env, jobject surface, int fixed_w, int fixed_h
     } else if (eglGetCurrentSurface(EGL_DRAW) != egl) {
       r = "eglGetCurrentSurface is not the window surface";
     } else {
-      GLint alignment = 0;
+      GLint alignment = 0, bound = 0;
+      GLuint own = 0;
       glPixelStorei(GL_PACK_ALIGNMENT, 8);  // pads the rows of an odd width, for whoever reads them
+      glGenBuffers(1, &own);
+      glBindBuffer(GL_PIXEL_PACK_BUFFER, own);  // the app's own, with no storage: a frame read into it would be an error
       for (int frame = 0; frame < 2 && !r; frame++) {
         draw_quarters(width, height, alpha);
         if (!eglSwapBuffers(e.display, egl)) {
@@ -342,11 +345,15 @@ static const char *window(JNIEnv *env, jobject surface, int fixed_w, int fixed_h
       }
       glGetIntegerv(GL_PACK_ALIGNMENT, &alignment);
       if (!r && alignment != 8) r = "eglSwapBuffers changed GL_PACK_ALIGNMENT";
+      glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &bound);
+      if (!r && (GLuint)bound != own) r = "eglSwapBuffers changed GL_PIXEL_PACK_BUFFER_BINDING";
       GLenum error = glGetError();
       if (!r && error) {
         snprintf(err, sizeof err, "a GL error was left: 0x%x", error);
         r = err;
       }
+      glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+      glDeleteBuffers(1, &own);
     }
   }
   egl_close(&e, egl);

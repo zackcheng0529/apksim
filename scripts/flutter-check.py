@@ -996,6 +996,21 @@ def deep_link_start():
 
 
 @case
+def pace_large():
+    """A frame per vsync in a tablet's 2560x1600 too: reading a frame back once took 3.5 ms for each million pixels, which
+    left 70 frames a second there. A launch of its own."""
+    app.start("--device", "tablet")
+    app.open("animation", "pace_large")
+    app.here()
+    said = [app.value("animation", "frames", 5) for _ in range(3)]
+    app.quit()
+    medians = [int(re.search(r"median (\d+)us", s).group(1)) for s in said]
+    if min(medians[1:]) > 9000:
+        raise Failed(said[1] + "; " + said[2])
+    return said[2]
+
+
+@case
 def texture_mode():
     """RenderMode.texture: the same app in a TextureView. A launch of its own."""
     app.start("--activity", ".TextureModeActivity")

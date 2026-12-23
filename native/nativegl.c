@@ -43,8 +43,8 @@ enum {
 };
 enum {
   GL_PACK_ROW_LENGTH = 0x0D02, GL_PACK_SKIP_ROWS = 0x0D03, GL_PACK_SKIP_PIXELS = 0x0D04, GL_PACK_ALIGNMENT = 0x0D05,
-  GL_UNSIGNED_BYTE = 0x1401, GL_RGBA = 0x1908, GL_EXTENSIONS = 0x1F03, GL_VERSION = 0x1F02, GL_BGRA_EXT = 0x80E1,
-  GL_PIXEL_PACK_BUFFER = 0x88EB, GL_PIXEL_PACK_BUFFER_BINDING = 0x88ED, GL_FRAMEBUFFER_BINDING = 0x8CA6, GL_READ_FRAMEBUFFER = 0x8CA8,
+  GL_MAP_READ_BIT = 0x0001, GL_UNSIGNED_BYTE = 0x1401, GL_RGBA = 0x1908, GL_EXTENSIONS = 0x1F03, GL_VERSION = 0x1F02, GL_BGRA_EXT = 0x80E1,
+  GL_STREAM_READ = 0x88E1, GL_PIXEL_PACK_BUFFER = 0x88EB, GL_PIXEL_PACK_BUFFER_BINDING = 0x88ED, GL_FRAMEBUFFER_BINDING = 0x8CA6, GL_READ_FRAMEBUFFER = 0x8CA8,
   GL_READ_FRAMEBUFFER_BINDING = 0x8CAA, GL_FRAMEBUFFER = 0x8D40,
 };
 // <android/native_window.h>
@@ -186,6 +186,11 @@ static struct {
   void (*glBindBuffer)(unsigned, unsigned);
   void (*glPixelStorei)(unsigned, int);
   void (*glReadPixels)(int, int, int, int, unsigned, unsigned, void *);
+  void (*glGenBuffers)(int, unsigned *);
+  void (*glDeleteBuffers)(int, const unsigned *);
+  void (*glBufferData)(unsigned, long, const void *, unsigned);
+  void *(*glMapBufferRange)(unsigned, long, long, unsigned);
+  unsigned char (*glUnmapBuffer)(unsigned);
 } real;
 
 static pthread_once_t load_once = PTHREAD_ONCE_INIT;
@@ -205,6 +210,7 @@ static void load_library(void) {
     EGL(GetCurrentSurface); EGL(GetCurrentContext); EGL(SwapBuffers); EGL(GetError); EGL(GetProcAddress);
     EGL(CreateContext); EGL(CopyBuffers); EGL(BindTexImage); EGL(ReleaseTexImage);
     GL(glGetString); GL(glGetIntegerv); GL(glBindFramebuffer); GL(glBindBuffer); GL(glPixelStorei); GL(glReadPixels);
+    GL(glGenBuffers); GL(glDeleteBuffers); GL(glBufferData); GL(glMapBufferRange); GL(glUnmapBuffer);
     void **all = (void **)&real;
     for (size_t i = 1; i < sizeof real / sizeof(void *); i++) {  // all but eglGetPlatformDisplayEXT, an extension
       if (!all[i]) why = "it lacks a function this needs";
@@ -300,6 +306,10 @@ typedef struct WinSurface {
   int buffer_w, buffer_h;
   EGLContext checked;  // the context `es3` and `bgra_read` were read for
   int es3, bgra_read;
+  EGLContext pack_context;  // the context `pack` is a buffer of: a frame is read through it (read_frame)
+  unsigned pack;
+  size_t pack_size;
+  int pack_failed;
   int interval;  // eglSwapInterval: 0 does not wait for the display
   uint64_t pace_ns, last_swap;
 } WinSurface;
@@ -803,7 +813,12 @@ static EGLBoolean surface_done(WinSurface *ws) {
   if (!left && !--w->surfaces) w->fixed_w = w->fixed_h = w->format = 0;
   pthread_mutex_unlock(&lock);
   if (left) return EGL_TRUE;
-  EGLBoolean r = ws->pbuffer ? LOCKED(real.DestroySurface(ws->display, ws->pbuffer)) : EGL_TRUE;
+  // The pack buffer goes with the surface where its context is this thread's, as it is for an engine that destroys its
+  // surface on the thread that drew; anywhere else it goes with the context.
+  gles_lock();
+  if (ws->pack && ws->pbuffer && gles_current() && real.GetCurrentContext() == ws->pack_context) real.glDeleteBuffers(1, &ws->pack);
+  EGLBoolean r = ws->pbuffer ? real.DestroySurface(ws->display, ws->pbuffer) : EGL_TRUE;
+  gles_unlock();
   surface_buffers_free(env_for_call(), ws);
   w_release(w);
   free(ws);
@@ -954,8 +969,46 @@ static int read_frame(JNIEnv *env, WinSurface *ws) {
     if (skip_rows) real.glPixelStorei(GL_PACK_SKIP_ROWS, 0);
     if (skip_pixels) real.glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
   }
-  int as_bgra = swap && ws->bgra_read;
-  real.glReadPixels(0, 0, ws->w, ws->h, as_bgra ? GL_BGRA_EXT : GL_RGBA, GL_UNSIGNED_BYTE, ws->pixels);
+  int as_bgra = swap && ws->bgra_read, copied = 0;
+  uint32_t opaque = covers(env, ws->window) ? 0xff000000u : 0;  // an opaque view shows the pixels whatever alpha the app left in them
+  if (ws->es3 && !ws->pack_failed) {
+    // Through a pixel pack buffer the GPU copies the frame out, and what is left for this thread is one pass over
+    // mapped memory. Read straight into `pixels`, Metal's driver unpacks its compressed render target on this
+    // thread: 3.5 ms for each million pixels, which held a 2560x1600 window at 70 frames a second.
+    if (ws->pack_context != context) {
+      ws->pack = 0;
+      real.glGenBuffers(1, &ws->pack);
+      ws->pack_context = context;
+      ws->pack_size = 0;
+    }
+    real.glBindBuffer(GL_PIXEL_PACK_BUFFER, ws->pack);
+    if (ws->pack_size != stride * ws->h) {
+      ws->pack_size = stride * ws->h;
+      real.glBufferData(GL_PIXEL_PACK_BUFFER, (long)ws->pack_size, NULL, GL_STREAM_READ);
+    }
+    real.glReadPixels(0, 0, ws->w, ws->h, as_bgra ? GL_BGRA_EXT : GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    const uint8_t *from = real.glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, (long)ws->pack_size, GL_MAP_READ_BIT);
+    if (from) {
+      int exchange = swap && !as_bgra;
+      for (int y = 0; y < ws->h; y++) {  // OpenGL's first row is the bottom one
+        const uint32_t *in = (const uint32_t *)(from + stride * (ws->h - 1 - y));
+        uint32_t *out = (uint32_t *)(ws->pixels + stride * y);
+        if (exchange) {
+          for (int x = 0; x < ws->w; x++) out[x] = (in[x] & 0xff00ff00u) | ((in[x] >> 16) & 0xff) | ((in[x] & 0xff) << 16) | opaque;
+        } else if (opaque) {
+          for (int x = 0; x < ws->w; x++) out[x] = in[x] | opaque;
+        } else {
+          memcpy(out, in, stride);
+        }
+      }
+      real.glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+      copied = 1;
+    } else {
+      ws->pack_failed = 1;
+    }
+    real.glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+  }
+  if (!copied) real.glReadPixels(0, 0, ws->w, ws->h, as_bgra ? GL_BGRA_EXT : GL_RGBA, GL_UNSIGNED_BYTE, ws->pixels);
   if (ws->es3) {
     if (skip_pixels) real.glPixelStorei(GL_PACK_SKIP_PIXELS, skip_pixels);
     if (skip_rows) real.glPixelStorei(GL_PACK_SKIP_ROWS, skip_rows);
@@ -965,8 +1018,8 @@ static int read_frame(JNIEnv *env, WinSurface *ws) {
   if (alignment > 4) real.glPixelStorei(GL_PACK_ALIGNMENT, alignment);
   if (framebuffer) real.glBindFramebuffer(ws->es3 ? GL_READ_FRAMEBUFFER : GL_FRAMEBUFFER, (unsigned)framebuffer);
   gles_unlock();
-  // OpenGL's first row is the bottom one. An opaque view shows the pixels whatever alpha the app left in them.
-  uint32_t opaque = covers(env, ws->window) ? 0xff000000u : 0;
+  if (copied) return 1;
+  // OpenGL's first row is the bottom one.
   for (int y = 0; y < (ws->h + 1) / 2; y++) {
     uint32_t *top = (uint32_t *)(ws->pixels + stride * y), *bottom = (uint32_t *)(ws->pixels + stride * (ws->h - 1 - y));
     for (int x = 0; x < ws->w; x++) {
