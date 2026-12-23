@@ -208,3 +208,14 @@ restarted later keeps recorded networking only for `replayNetwork=recorded`.
   interposes `kevent`/`close` to record each descriptor's filters and adds them to the new socket. Not UDP: the JDK
   later uses IPv6-level options on a DatagramChannel (disconnect fails on an IPv4 socket), so Java UDP to
   127.0.0.1 stays refused. The rest of 127/8 cannot be allowed (the profile language takes only `localhost`).
+  It also interposes `bind` and `listen`: the sandbox's rule is about what the process connects to, so an app that
+  serves (a Flutter point of sale whose kitchen display connects to it; it binds every address) was reachable from
+  other machines with `--no-network` on, and macOS's own firewall is often off. A bind of an internet socket to
+  anything but loopback (every address, or one of the Mac's own) goes to loopback on the same port: 127.0.0.1 for
+  IPv4, the mapped ::ffff:127.0.0.1 for an IPv6 socket that takes IPv4 too (the JDK's and Dart's), ::1 for an
+  IPv6-only one; `listen` on a socket never bound binds it there first. One place for Java and for an app's native
+  code, since both end in the host's `bind`. TCP and UDP (nothing leaves over UDP in this mode anyway).
+  `scripts/check-loopback-bind.sh`: a small program in the launcher's sandbox binds each way, is reached at
+  127.0.0.1 and refused at the Mac's network address, and binds every address without the library. Not done: Linux
+  (`--no-network` is Mac only), an instance started with `--no-sandbox` (no library is loaded), and `--control-bind`
+  with `--no-network`, which now ends on loopback too.

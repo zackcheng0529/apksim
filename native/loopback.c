@@ -9,7 +9,13 @@
 // Swapping closes the old socket, and with it its kqueue filters: a channel registered with a Selector before it
 // connects would never hear of its readiness. macOS has no public call that lists a kqueue's filters, so this
 // library also interposes kevent() and close() to keep its own record of the filters on each descriptor, and adds
-// them again, to the same kqueues, on the new socket before it connects. Everything else goes through unchanged.
+// them again, to the same kqueues, on the new socket before it connects.
+//
+// The sandbox's rule is about what the process connects to: it does not stop another machine connecting in. An app
+// that serves (a point of sale its kitchen display connects to) binds every address, so with nothing going out it was
+// still open to the network. So bind() is interposed too: an internet socket bound to anything but loopback (every
+// address, or one of this Mac's) is bound to loopback on the same port instead, and listen() on a socket never bound
+// binds it there first. Everything else goes through unchanged.
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -232,9 +238,68 @@ static int loopback_connect(int fd, const struct sockaddr *a, socklen_t alen) {
   return connect(fd, (const struct sockaddr *)&a4, sizeof a4);
 }
 
+// ---------------------------------------------------------------- bind, listen
+
+// The loopback address a socket's bind becomes, or 0 when it is one already (or not an internet socket). An IPv6
+// socket that also takes IPv4 (the JDK's, and Dart's for "any") gets IPv4's loopback as a mapped address, which is
+// where a client on this Mac looks for a server (127.0.0.1, and this library turns the JDK's mapped connects into
+// that); one that is IPv6 only gets ::1.
+static int to_loopback(int fd, const struct sockaddr *a, socklen_t alen, struct sockaddr_storage *out, socklen_t *olen) {
+  if (!a) return 0;
+  if (a->sa_family == AF_INET && alen >= (socklen_t)sizeof(struct sockaddr_in)) {
+    struct sockaddr_in *o = (struct sockaddr_in *)out;
+    memcpy(o, a, sizeof *o);
+    if ((ntohl(o->sin_addr.s_addr) >> 24) == 127) return 0;
+    o->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    *olen = sizeof *o;
+    return 1;
+  }
+  if (a->sa_family == AF_INET6 && alen >= (socklen_t)sizeof(struct sockaddr_in6)) {
+    struct sockaddr_in6 *o = (struct sockaddr_in6 *)out;
+    memcpy(o, a, sizeof *o);
+    uint8_t *b = o->sin6_addr.s6_addr;
+    if (IN6_IS_ADDR_LOOPBACK(&o->sin6_addr) || (IN6_IS_ADDR_V4MAPPED(&o->sin6_addr) && b[12] == 127)) return 0;
+    int only = 0;
+    socklen_t l = sizeof only;
+    if (getsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &only, &l) != 0) only = 1;
+    memset(b, 0, 16);
+    if (only) b[15] = 1;
+    else {
+      b[10] = b[11] = 0xff;
+      b[12] = 127;
+      b[15] = 1;
+    }
+    o->sin6_scope_id = 0;
+    *olen = sizeof *o;
+    return 1;
+  }
+  return 0;
+}
+
+static int loopback_bind(int fd, const struct sockaddr *a, socklen_t alen) {
+  struct sockaddr_storage l;
+  socklen_t llen;
+  if (to_loopback(fd, a, alen, &l, &llen)) return bind(fd, (const struct sockaddr *)&l, llen);
+  return bind(fd, a, alen);
+}
+
+// listen() on a socket that was never bound binds it to every address, on a port the system picks.
+static int loopback_listen(int fd, int backlog) {
+  struct sockaddr_storage local, l;
+  socklen_t len = sizeof local, llen;
+  if (getsockname(fd, (struct sockaddr *)&local, &len) == 0) {
+    int unbound = (local.ss_family == AF_INET && ((struct sockaddr_in *)&local)->sin_port == 0)
+        || (local.ss_family == AF_INET6 && ((struct sockaddr_in6 *)&local)->sin6_port == 0);
+    if (unbound && to_loopback(fd, (struct sockaddr *)&local, len, &l, &llen)) bind(fd, (const struct sockaddr *)&l, llen);
+  }
+  return listen(fd, backlog);
+}
+
 __attribute__((used)) static struct { const void *replacement, *replacee; } interposers[]
     __attribute__((section("__DATA,__interpose"))) = {
         {(const void *)loopback_connect, (const void *)connect},
         {(const void *)loopback_kevent, (const void *)kevent},
         {(const void *)loopback_close, (const void *)close},
+        {(const void *)loopback_bind, (const void *)bind},
+        {(const void *)loopback_listen, (const void *)listen},
 };

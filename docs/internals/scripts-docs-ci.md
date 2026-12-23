@@ -189,6 +189,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   stand-ins and with a `stat` that answers something else or a line too many. A pattern needs a line in the script's own
   list of BSD-only calls, or the check fails. `--shims DIR` writes the stand-ins, with which release.yml's
   package job trains the installed release and looks for a per-APK cache with a numeric name),
+  `check-loopback-bind.sh` (quick check, Mac with built native libraries; skipped on Linux: a socket bound under `--no-network` is on loopback, network.md `loopback.c`),
   `check-state-folders.sh` (CI quick check: where an installed release keeps its state, the one-time move out of `~/.apksim` that leaves droidsim's files, `APKSIM_HOME` and a checkout, on stand-in installs in a HOME of its own, a space in the Mac's path included; `--e2e APK` on a Mac also launches the APK from an installed release made of this checkout, cold and with a standby, and crashes it for the hook),
   `watch-round-check.py` (the device sensor loop in `ci-smoke.sh` compares default and raw watch screenshots pixel by pixel and checks identical phone PNGs),
   `skin-check.py` (`apksim skin` against a frame drawn with a known hole), `share-check.py` and `share-swarm.java` (a
