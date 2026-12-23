@@ -267,7 +267,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `check-asset-list.sh` (CI quick checks, `AssetListCheck`: what `AssetManager.list` names, and that 200 listings do not walk the framework jar 200 times; robolectric-overrides.md),
   `prof.py` (summarise macOS `sample` output), `prof-tree.py FILE` (a launch's sampled Java stacks, `-Dapksim.profile.out`, as a tree; launch.md "Profiling a launch"), `so-imports.py` (native import audit), `prepare-runtime.sh`,
   `gen-gles-shadows.py` (writes `gl/ShadowSimGLES20/30`), `jdi/Trace.java` and `jdi/Ret.java` (breakpoints and return
-  values over JDWP), `translate-class.java` (one class's translation, for javap), `translate-all.java` (every class of
+  values over JDWP), `jdi/Paste.java` (Cmd+V in a headless instance, for `flutter-check.py text_pasted`), `translate-class.java` (one class's translation, for javap), `translate-all.java` (every class of
   an APK: time per pass and a hash per class, to profile the translator and check a change leaves output identical),
   `corpus.py` + `corpus.json` + `link-check.java` (the app corpus, offline half, docs/corpus.md: 50 open-source APKs
   by URL and SHA-256, never run; each class translated, the translated output's every invoke resolved as HotSpot would

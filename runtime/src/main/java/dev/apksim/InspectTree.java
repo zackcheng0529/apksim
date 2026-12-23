@@ -37,12 +37,12 @@ final class InspectTree {
       /** A view group that draws nothing itself and takes no click: the hit test looks through it. */
       BARE = 1 << 15;
 
-  static final byte WINDOW = 0, VIEW = 1, COMPOSE = 2;
+  static final byte WINDOW = 0, VIEW = 1, COMPOSE = 2, VIRTUAL = 3;
 
   /** One node of a snapshot. Written on the main thread during capture, then never again. */
   static final class N {
     byte type;
-    /** Window and view: the (root) view's number (InspectTree.id); Compose: the layout node's semantics id. */
+    /** Window and view: the (root) view's number (InspectTree.id); Compose: the layout node's semantics id; virtual: its id with its view's provider. */
     int id;
     Class<?> cls;
     int l, t, r, b;
@@ -58,7 +58,7 @@ final class InspectTree {
     InspectCompose.Sem sem;
     int call;
     String name, src;
-    /** On a Compose root node: its host view's id (the accessibility node it shares). */
+    /** On a Compose root node: its host view's id (the accessibility node it shares). On a virtual node: the view's that answers for it. */
     int hostId;
     /** On a view that hosts Compose: what was read there. */
     InspectCompose.HostInfo host;
@@ -70,7 +70,7 @@ final class InspectTree {
     }
 
     String key() {
-      return (type == WINDOW ? "w" : type == VIEW ? "v" : "c") + id;
+      return type == VIRTUAL ? "v" + hostId + ":" + id : (type == WINDOW ? "w" : type == VIEW ? "v" : "c") + id;
     }
   }
 
@@ -295,6 +295,7 @@ final class InspectTree {
       if (count > 0) n.kids = new ArrayList<>(count);
       for (int i = 0; i < count; i++) n.kids.add(view(g.getChildAt(i), c, a11y));
     }
+    if (a11y && !ViewTree.isCompose(v)) InspectCompose.provided(v, n, c);
     return n;
   }
 
@@ -357,7 +358,7 @@ final class InspectTree {
   static void node(JsonOut j, N n, boolean deep, long since) {
     j.obj();
     j.kv("id", n.key());
-    j.kv("type", n.type == WINDOW ? "window" : n.type == VIEW ? "view" : "compose");
+    j.kv("type", n.type == WINDOW ? "window" : n.type == VIEW ? "view" : n.type == COMPOSE ? "compose" : "virtual");
     if (n.cls != null) j.kv("class", CLASS_NAMES.get(n.cls));
     if (n.resId != null) j.kv("resId", n.resId);
     j.ints("bounds", n.l, n.t, n.r, n.b);
@@ -404,8 +405,8 @@ final class InspectTree {
           for (String m : n.mods) j.str(m);
           j.endArr();
         }
-        if (n.sem != null) n.sem.json(j, false);
       }
+      if (n.sem != null) n.sem.json(j, false);
       if ((f & A11Y) != 0) j.kv("a11y", (f & A11Y_HOST) != 0 ? "v" + n.hostId : n.key());
       if (n.host != null && deep) n.host.json(j, since);
     }

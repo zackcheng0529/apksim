@@ -84,7 +84,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   JVM trusts, as for Java's TLS here, and `--network-trust`'s certificates. Made at the first call on either path, so a launch that never looks pays nothing, and kept
   in the APK's cache folder (`cacerts-1-SIZE-TIME` of the JVM's list), or in the scratch folder with `--network-trust` or where the cache cannot be written.
   On a Mac they are for reading, as a device's (EROFS to a change), so that what an app tries there does not stay for later launches.
-  `CaFolderTest`. Not done: the KeyStore type `AndroidCAStore`; in the Linux image an app can change the folder; not run on Linux.
+  `CaFolderTest`; `flutter-check.py` `https_untrusted` and `https`, against a local server with a throwaway CA. Not done: the KeyStore type `AndroidCAStore`; in the Linux image an app can change the folder; not run on Linux.
 - `/proc`, the same library (`DevicePaths.processStarts`, "/proc" in `native/devicepaths.c`; issue 1057): the files an app reads about its own process, at
   `/proc/self/...` and `/proc/PID/...`, for the JDK's file calls (RandomAccessFile, FileReader, `File.exists`, `Files`) and native code's.
   A Mac has no /proc, so a startup-metrics library that reads its start from `/proc/self/stat` in Application.onCreate got

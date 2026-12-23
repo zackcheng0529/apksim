@@ -508,8 +508,8 @@ first call on the manager then crashed. The answers below were compared with an 
 - Additional device-probe shadows: `LocalSockets.ShadowSimOs` / `ShadowSimParcelFileDescriptor` / `ShadowSimLinux`
   implement real fd `lseek`, `ftruncate`, `fsync`, `fdatasync`, `read`/`write`/`pread`/`pwrite` (`OsLinuxFdTest`), and who
   owns a descriptor (`DescriptorOwnershipTest`; "ART's own methods of `java.io.FileDescriptor`" above);
-  `ShadowSimInputMethodManager` lists a default `en_US` system keyboard subtype, focused-window `isActive` and
-  `isAcceptingText` for a focused text editor, and `ShadowSimActivity.getCurrentFocus` is the window's focused view
+  `ShadowSimInputMethodManager` lists a default `en_US` system keyboard subtype and runs the client's half of an input
+  method's session ("The served view" below), and `ShadowSimActivity.getCurrentFocus` is the window's focused view
   (`InputMethodManagerTest`); `ShadowSimInputManagerGlobal` exposes a virtual keyboard (`-1`) and touchscreen (`1`)
   with display motion ranges matching `Host` touch `MotionEvent` device IDs (`InputDeviceTest`); and
   `ShadowSimTelephony` (`TelephonyManager`, `TelecomManager`), `ShadowAnnouncedSmsManager.getSubscriptionId`, and a
@@ -520,3 +520,13 @@ first call on the manager then crashed. The answers below were compared with an 
   `getDataNetworkType` also accepts READ_BASIC_PHONE_STATE, `getCallState` needs no permission below target 31,
   `getPhoneAccount` wants READ_PHONE_NUMBERS from target 31, and `placeCall` accepts CALL_PHONE or MANAGE_OWN_CALLS.
   The flags are applied when a telephony shadow first loads, not at install.
+- *The served view* (`ShadowSimInputMethodManager`): Robolectric cut `startInputInner` and `restartInput` out of
+  InputMethodManager, so the framework tracked which view has the input focus and never asked it for an InputConnection:
+  `isAcceptingText()` was always false, `isActive(View)` a guess from the window's focus. Both run now, and `isActive`
+  is the framework's: the view that gains the focus is asked for a connection (`onCreateInputConnection`), which stays open until the next
+  one (another view or window with the focus, `restartInput`), the view leaving its window, or the window going, when it gets
+  `closeConnection`. A key leaves it alone. The service they report to is still Robolectric's stub, so no input method is
+  bound: nothing calls the connection but `Host.commitText`. `InputConnectionTest` has it for an editor that says
+  nothing through `onCheckIsTextEditor` (as Flutter's view), a dialog's field and a view that goes.
+  *Not as a device*: `showSoftInput` answers true, and counts the keyboard as asked for, for a view that is not served; View's
+  `onInputConnectionOpenedInternal`, which a bound input method leads to, is not called (EditText uses it for pictures an input method inserts).

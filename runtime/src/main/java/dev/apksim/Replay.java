@@ -258,6 +258,27 @@ final class Replay {
     dev.apksim.net.Net.blank(out);
   }
 
+  /**
+   * Whether a character like this is among those typed with the event {@link #next} just returned: its neighbours in the
+   * journal, each less than {@code gapMs} from the one before it, as one `type` sends them.
+   */
+  boolean runHas(java.util.function.Predicate<Character> like, long gapMs) {
+    int last = next - 1;
+    int from = last;
+    while (from > 0 && typedWith(from - 1, from, gapMs)) from--;
+    for (int i = from; i == from || i < items.size() && typedWith(i - 1, i, gapMs); i++) {
+      Item it = items.get(i);
+      if (like.test(it.secret != null ? (char) it.secret.ch : (char) it.event.value())) return true;
+    }
+    return false;
+  }
+
+  private boolean typedWith(int a, int b, long gapMs) {
+    Item x = items.get(a);
+    Item y = items.get(b);
+    return x.event != null && y.event != null && x.event.type() == SimWindow.CHAR && y.event.type() == SimWindow.CHAR && y.t - x.t < gapMs;
+  }
+
   /** Whether the journal has been played and the result is known (main thread). */
   boolean done() {
     return result != null;

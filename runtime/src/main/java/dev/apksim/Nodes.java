@@ -189,26 +189,33 @@ final class Nodes {
   }
 
   /**
-   * For the `tap-text` control command: the screen centre of the first node whose text or description is [text]
-   * (case-insensitive), or null. Tapping there behaves as a finger would, whichever element handles it.
+   * For the `tap-text` control command: the screen centre of the first node called [text] (case-insensitive), or null.
+   * One whose whole text or description it is comes first, wherever it is on the screen; then one with a line that is
+   * [text] (a Flutter bottom tab is described as "Send", line break, "Tab 2 of 3"); then one whose hint it is (an empty
+   * field of Flutter's has nothing else). Tapping there behaves as a finger would, whichever element handles it.
    */
   static int[] centreOf(List<View> roots, String text) {
-    String want = text.trim().toLowerCase(java.util.Locale.ROOT);
-    int[] hit = new int[2];
-    boolean[] found = {false};
+    String want = named(text);
+    int[][] hits = new int[3][];
     Rect r = new Rect();
     walk(roots, n -> {
-      if (found[0]) return;
-      if (n.text().trim().toLowerCase(java.util.Locale.ROOT).equals(want)
-          || n.description().trim().toLowerCase(java.util.Locale.ROOT).equals(want)) {
-        n.info.getBoundsInScreen(r);
-        if (r.width() <= 0 || r.height() <= 0) return;
-        hit[0] = r.centerX();
-        hit[1] = r.centerY();
-        found[0] = true;
-      }
+      if (hits[0] != null) return;
+      int rank = named(n.text()).equals(want) || named(n.description()).equals(want) ? 0
+          : hits[1] == null && (hasLine(n.text(), want) || hasLine(n.description(), want)) ? 1
+          : hits[2] == null && named(n.hint()).equals(want) ? 2 : -1;
+      if (rank < 0) return;
+      n.info.getBoundsInScreen(r);
+      if (r.width() > 0 && r.height() > 0) hits[rank] = new int[] {r.centerX(), r.centerY()};
     });
-    return found[0] ? hit : null;
+    return hits[0] != null ? hits[0] : hits[1] != null ? hits[1] : hits[2];
+  }
+
+  private static String named(String s) {
+    return s.trim().toLowerCase(java.util.Locale.ROOT);
+  }
+
+  private static boolean hasLine(String s, String want) {
+    return !want.isEmpty() && s.indexOf('\n') >= 0 && s.lines().anyMatch(l -> named(l).equals(want));
   }
 
   /**

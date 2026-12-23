@@ -167,6 +167,8 @@ its provider and broadcasts: "Use its provider" (getType on the main thread, the
 `whoami` and a file on a worker thread; its provider that is not exported, refused) and "Ping the peer" (an explicit
 broadcast granting the test app's `SharedProvider` URI, answered by the peer's broadcast). "Pick a sample" asks for a picture of a type that
 the test app's own `SamplePickerActivity` has (ACTION_PICK), as a button on the peer's main screen does.
+`apksim://labels` opens `LabelsActivity`: elements described by lines, named by a hint only, or by the same word in different ways, for `tap-text`
+(`ui-inspect-check.py`).
 `apksim://timer` opens `TimerActivity`: a 60 s CountDownTimer, SystemClock's drift from the wall clock, counts of
 onUserInteraction, touches and keys, a "Sleep worker" (SystemClock.sleep on a thread) and "Sleep on main" (an uptime
 deadline waited for with SystemClock.sleep); `scripts/timer-check.py
@@ -203,6 +205,7 @@ View animations (issue 475): in running instances `SimRunner.realViewAnimations`
 `apksim://drawer` opens `DrawerActivity`: a `DrawerLayout` with three items that count clicks, settling through
 ViewDragHelper's Scroller (`DrawerSettleTest`, opt-in, see `--realtime-clock`).
 `apksim://inspect[?cells=N][&spin=1][&tick=1][&depth=N]` opens `InspectActivity`, the `ui` inspection's screen (docs/ui-inspection.md): an `AndroidView` inflating `inspect_header.xml`, which includes `inspect_included.xml` and the `<merge>` of `inspect_merged.xml` (XML provenance); a "Count N" text with the test tag `inspect_count` that recomposes on a tap (names, counts); a grid of N cells of four layout nodes each (250 by default: about 1,050 nodes); `spin=1` a box turned in a `graphicsLayer` every frame (frames without recomposition), `tick=1` a text that recomposes every frame, `depth=N` a text inside N nested boxes. `scripts/ui-inspect-check.py`.
+`apksim://own-nodes` opens `OwnNodesActivity`: a chart whose bars are nodes of its own accessibility provider, one with a negative id; `?bars=none` has none, `?bars=broken` throws as they are read, `?bars=late` comes after 1 s and has nodes only while accessibility is on, `?bars=renamed` renames a bar after a tap without a frame, `?bars=churn` makes an empty chart again every 200 ms, `?bars=mixed` has two charts of one class, one of them empty (`ui-inspect-check.py`).
 `apksim://interop` opens `InteropActivity`: a LazyColumn of `AndroidView` TextViews ("Row 0".."Row 19", "tapped: Row N" after a tap); `nodes` and `tap-text` reach them because `Nodes.walkView` also walks the child views of a view that has an accessibility provider, as the platform's tree does (issue 478; `ci-smoke.sh`).
 `apksim://injected` opens `InjectedActivity`, which has no no-argument constructor: the test app's `ComposeAppComponentFactory` (its manifest's `appComponentFactory`) makes it, and it reads "injected: from-factory (instances N, intent=...)". A resize (`size`) and `recreate` make a new one through the factory (issue 867; robolectric-overrides.md `ActivityController`; `ci-smoke.sh`, `ActivityConformanceTest`).
 `apksim://dialogs[?open=full|modal|nonmodal|compose]` opens `DialogsActivity`: a full-screen dialog, a small

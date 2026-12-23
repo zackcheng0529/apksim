@@ -119,7 +119,7 @@ final class Inspect {
    */
   static void serve(List<View> roots, boolean drew, boolean frameComing, long turnNanos, int width, int height, String activity) {
     Request first = PENDING.peek();
-    if (first == null) return;
+    if (first == null || LateTrees.waking(roots)) return;
     long now = System.nanoTime();
     if (!drew && frameComing && now - first.asked < 25_000_000L) return;
     // A frame that took long itself (a screen being composed, a heavy list) has left no time before the next one:
@@ -327,7 +327,7 @@ final class Inspect {
       }
       case "node" -> {
         if (a.length < 3) return "error: usage: ui node ID (an id from ui tree: v12, c345)";
-        return node(a[2], roots);
+        return node(a[2], roots, width, height, activity);
       }
       case "names" -> {
         if (a.length < 3 || !(a[2].equals("on") || a[2].equals("off"))) return "error: usage: ui names on|off";
@@ -391,7 +391,21 @@ final class Inspect {
     return j.toString();
   }
 
-  private static String node(String id, List<View> roots) {
+  /** A node as the snapshot has it, with why there is no more to say. */
+  private static String lastRead(InspectTree.Snapshot s, InspectTree.N n, String note) {
+    JsonOut light = new JsonOut(512);
+    InspectTree.node(light, n, false, -1);
+    String body = light.toString();
+    return "{\"rev\":" + s.rev + "," + body.substring(1, body.length() - 1) + ",\"note\":" + JsonOut.quote(note) + "}";
+  }
+
+  private static String node(String id, List<View> roots, int width, int height, String activity) {
+    if (id.matches("v\\d+:-?\\d+")) {
+      InspectTree.Snapshot s = fresh(roots, width, height, activity, last != null && last.all);
+      InspectTree.N n = InspectTree.find(s, id);
+      if (n == null) return "error: no node " + id + " now (it is gone: ask ui tree again)";
+      return lastRead(s, n, "this node is one its view publishes to accessibility: the tree has all that is known of it");
+    }
     int number;
     try {
       number = Integer.parseInt(id.substring(1));
@@ -412,11 +426,7 @@ final class Inspect {
           InspectTree.Snapshot s = last;
           InspectTree.N n = s == null ? null : InspectTree.find(s, id);
           if (n == null || n.type != InspectTree.COMPOSE) return "error: no Compose layout node " + id + " now (it is gone: ask ui tree again)";
-          JsonOut light = new JsonOut(512);
-          InspectTree.node(light, n, false, -1);
-          String body = light.toString();
-          return "{\"rev\":" + s.rev + "," + body.substring(1, body.length() - 1)
-              + ",\"note\":\"this node was read from accessibility (this app's Compose cannot be read): the tree has all that is known of it\"}";
+          return lastRead(s, n, "this node was read from accessibility (this app's Compose cannot be read): the tree has all that is known of it");
         }
         InspectCompose.details(j, (View) hit[0], hit[1], new InspectTree.Ctx(new InspectTree.Snapshot(), false));
       } else {

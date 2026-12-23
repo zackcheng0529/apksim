@@ -149,6 +149,7 @@ final class ScreenReader {
 
   private static String status() {
     return (on ? "on" : "off") + " touchExploration=" + (on ? "true" : "false") + " outline=" + (outline ? "on" : "off")
+        + (!on && LateTrees.on() ? " accessibility=on (a query asked for a view's tree)" : "")
         + (focus == null ? "" : " focus=\"" + Nodes.quote(sayNow(focus)) + "\"");
   }
 
@@ -161,7 +162,7 @@ final class ScreenReader {
     ShadowAccessibilityManager shadow = Shadow.extract(am);
     shadow.setEnabledAccessibilityServiceList(now ? List.of(serviceInfo()) : List.of());
     shadow.setTouchExplorationEnabled(now);
-    if (now || !Uia.connected()) shadow.setEnabled(now);  // a test's UiAutomation keeps accessibility on
+    if (now || !(Uia.connected() || LateTrees.on())) shadow.setEnabled(now);  // a test's UiAutomation keeps accessibility on, as a query of a Flutter screen does
     if (!now) {
       focus = null;
       drawOutline(null);

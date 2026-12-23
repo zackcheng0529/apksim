@@ -2257,6 +2257,9 @@ final class AdbShell {
       else if (!o.startsWith("-")) file = o;
     }
     if (!TestActivities.testRun() && !Looper.getMainLooper().isCurrentThread()) ShadowSimUiAutomation.liveSettle(1000);
+    if (!Looper.getMainLooper().isCurrentThread()) {
+      while (onMain(() -> LateTrees.waking(Host.rootViews()))) Thread.sleep(10);
+    }
     boolean c = compressed;
     boolean w = windows;
     String xml = onMain(() -> UiDump.xml(c, w));

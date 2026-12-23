@@ -49,23 +49,25 @@ final class WaitUntil {
 
   /**
    * Whether it has answered. The tree is read once per frame drawn (every 100 ms when none is: the app in the
-   * background), and at MAX_MS.
+   * background), and at MAX_MS. A view that builds its tree only once asked is asked here, as it may come after the
+   * command, and while it has none nothing is absent.
    */
-  boolean check(List<View> roots, long frames) {
+  boolean check(List<View> roots, long frames, boolean hidden) {
     long now = System.nanoTime();
     long ms = (now - started) / 1_000_000;
     boolean timedOut = ms >= maxMs;
     if (frames == checkedFrame && now - checkedAt < 100_000_000L && !timedOut) return false;
     checkedFrame = frames;
     checkedAt = now;
+    boolean waking = !hidden && LateTrees.waking(roots);
     List<View> shown = AccessibleWindows.reported(roots);
     List<Nodes.Node> found = selector.find(shown);
-    if (found.isEmpty() == absent) {
+    if (found.isEmpty() == absent && !(absent && waking)) {
       pending.finish("ok " + ms + (absent ? "" : " " + selector.json(found)));
       return true;
     }
     if (!timedOut) return false;
-    pending.finish("error: timed out after " + ms + " ms: " + (absent ? "still there: " + selector.json(found) : closest(shown)));
+    pending.finish("error: timed out after " + ms + " ms: " + (waking && found.isEmpty() ? "a view's first tree is still to come" : absent ? "still there: " + selector.json(found) : closest(shown)));
     return true;
   }
 

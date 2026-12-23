@@ -118,8 +118,8 @@ public class Host {
   private long fastTransitionMs;
   /** True when -Dapksim.lazyRaster=true skipped HWUI rasterization on the latest frame; flushed on demand by `shot`. */
   private boolean rasterDirty;
-  /** Last fast tree computed by Settle.check for the current frame, reused by an immediate `ui-tree fast`. */
-  private long settledTreeFrame = -1;
+  /** Inspect's revision of the last fast tree computed (Settle.check, `wait-tree`, `ui-tree fast`), reused by an immediate `ui-tree fast`. */
+  private long settledTreeRev = -1;
   private String settledTreeAct;
   private String settledTreeBody;
   /** The Host main-loop thread, unparked by {@link #wake()} when a control command arrives during a paced sleep. */
@@ -317,6 +317,7 @@ public class Host {
         if (replayed != null || start - lastInput >= (OFF_VSYNC_FRAMES ? 8_000_000L : drag != null ? 4_000_000L : 7_000_000L)) {
           boolean scripted = replayed != null || drag != null || !pendingScript.isEmpty();
           SimWindow.Event e = replayed != null ? replayed : nextInput(start, lastInput);
+          if (replayed != null) committingRun = replayed.type() == SimWindow.CHAR ? replay.runHas(ch -> !hasMappedKey(keysOf(ch)), KEY_ANSWER_NANOS / 1_000_000) : null;
           if (e != null) {
             // A swipe's events carry the app time they were due (Drag.swipe), and it lifts with its final MOVE: a turn
             // of >40 ms made VelocityTracker see a stationary finger (#948). A drag holds on purpose.
@@ -358,7 +359,10 @@ public class Host {
           answer(late.cmd);
         }
         Control.Pending cmd;
-        while ((cmd = Control.QUEUE.poll()) != null) {
+        while ((cmd = heldQuery != null ? heldQuery : Control.QUEUE.poll()) != null) {
+          // A query of a screen that builds its accessibility tree only once asked (Flutter's) waits for it, and what came after with it.
+          heldQuery = LateTrees.reads(cmd.args) && !controls.hidden() && LateTrees.waking(rootViews()) ? cmd : null;
+          if (heldQuery != null) break;
           // Logged so a scripted session can be followed afterwards. Not each move of a drag (a browser sends one per
           // frame) or the redraws a stream asks for, and not what is typed (CommandLog).
           if (!(cmd.args[0].equals("touch") && cmd.args.length > 1 && cmd.args[1].equals("move")) && !cmd.args[0].equals("redraw") && !cmd.args[0].equals("vsync")) System.err.printf("[apksim] control %tT %s%n", System.currentTimeMillis(), CommandLog.shown(cmd.args));
@@ -502,8 +506,8 @@ public class Host {
             waitTree.pending.finish("none");
             waitTree = null;
           }
-          if (waitUntil != null && waitUntil.check(List.of(), frames)) waitUntil = null;
-          boolean nothing = drag == null && pendingScript.isEmpty() && Control.QUEUE.isEmpty() && !Inspect.wanted()
+          if (waitUntil != null && waitUntil.check(List.of(), frames, controls.hidden())) waitUntil = null;
+          boolean nothing = drag == null && pendingScript.isEmpty() && Control.QUEUE.isEmpty() && heldQuery == null && !Inspect.wanted()
               && System.nanoTime() - lastInput > IDLE_AFTER_INPUT_NANOS;
           memory.tick(nothing, false, hw);
           pace(last, idleSleep && nothing);
@@ -568,10 +572,10 @@ public class Host {
         if (waitTree != null && waitTree.check(roots,
             !firstFrame && pendingScript.isEmpty() && drag == null,
             looper.isIdle() && !anyNeedsLayout(roots))) waitTree = null;
-        if (waitUntil != null && waitUntil.check(roots, frames)) waitUntil = null;
+        if (waitUntil != null && waitUntil.check(roots, frames, controls.hidden())) waitUntil = null;
         // Nothing to do until a message is due or something arrives: sleep (idleWait) rather than poll every 2 ms.
         boolean still = !firstFrame && settle == null && waitTree == null && drag == null && pendingScript.isEmpty()
-            && System.nanoTime() - lastInput > IDLE_AFTER_INPUT_NANOS && Control.QUEUE.isEmpty() && !Inspect.wanted()
+            && System.nanoTime() - lastInput > IDLE_AFTER_INPUT_NANOS && Control.QUEUE.isEmpty() && heldQuery == null && !Inspect.wanted()
             && (controls.hidden() || !needsFrame(roots));
         // A replay's journal has its next event due at a time of its own, which idleWait does not know: no idle sleep
         // until it is done (a sleep of up to IDLE_SLEEP_MAX_MS would delay events recorded closer together than that).
@@ -613,6 +617,9 @@ public class Host {
 
   // ---------------------------------------------------------------- settle: the idle signal for screenshots
 
+  /** A query waiting for a view's first accessibility tree (LateTrees), if any. Main thread only. */
+  private Control.Pending heldQuery;
+
   /** The `settle` waiting for the UI to go quiet, if any. Main thread only. */
   private Settle settle;
 
@@ -653,6 +660,7 @@ public class Host {
         pending.finish("none");
         return true;
       }
+      if (!controls.hidden() && LateTrees.waking(roots)) return false;  // of a screen that came after the command
       boolean quietVsync = ShadowChoreographer.getNextVsyncTimeNanos() == 0;
       String body = Nodes.tree(AccessibleWindows.reported(roots), false);
       if (!body.equals(initialBody)) {
@@ -687,7 +695,7 @@ public class Host {
 
     private boolean finishWith(String body) {
       String act = stack.peek().get().getClass().getName();
-      settledTreeFrame = frames;
+      settledTreeRev = Inspect.rev();
       settledTreeAct = act;
       settledTreeBody = body;
       pending.finish(act + "\u001d" + body);
@@ -714,6 +722,8 @@ public class Host {
     long framesAtQuiet;
     long lastTreeSampleNanos;
     long lastTreeSampleFrames = -1;
+    /** What Inspect's revision had beside the frames at the sample: more now, and a view has changed its tree since. */
+    long lastTreeSampleChanges;
     long treeStableSince;
     String lastTreeAct;
     String lastTreeBody;
@@ -759,6 +769,7 @@ public class Host {
             if (needSample) {
               lastTreeSampleNanos = now;
               lastTreeSampleFrames = frames;
+              lastTreeSampleChanges = Inspect.rev() - frames;
               String act = stack.isEmpty() ? "none" : stack.peek().get().getClass().getName();
               String body = Nodes.tree(AccessibleWindows.reported(roots), false);
               String sig = act + "\n" + body;
@@ -775,7 +786,7 @@ public class Host {
             if (lastTreeSig != null && layoutIdle && now - treeStableSince >= treeQuietNanos
                 && (frames == lastTreeSampleFrames || now - lastTreeSampleNanos < 20_000_000L)) {
               if (!rasterDirty) hw.withLatestFrame(b -> {});
-              settledTreeFrame = frames;
+              settledTreeRev = Inspect.rev() - frames == lastTreeSampleChanges ? Inspect.rev() : -1;
               settledTreeAct = lastTreeAct;
               settledTreeBody = lastTreeBody;
               pending.finish("error: not settled after " + (now - start) / 1_000_000 + " ms (tree stable): " + busy);
@@ -966,7 +977,7 @@ public class Host {
     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
     // -Dapksim.deps: the old stack's teardown is not the new screen's (docs/crawl-deps-spike.md): a new span begins here.
     if (dev.apksim.dex.Probes.ON) dev.apksim.dex.Probes.command(new String[] {"deps", "reset"});
-    settledTreeFrame = -1;
+    settledTreeRev = -1;
     start(name, intent);
     if (gridHz() < 120) postInputFrames = 4;
     if (Boolean.getBoolean("apksim.fastTransitions")) fastTransitionMs = 220;
@@ -1096,7 +1107,7 @@ public class Host {
       }
     }
     if (!wanted && quiet && idleWait(clockSynced)) return;
-    if (wait > 50_000L && wakeCount.get() == turnWakes && Control.QUEUE.isEmpty()) {
+    if (wait > 50_000L && wakeCount.get() == turnWakes && (heldQuery != null || Control.QUEUE.isEmpty())) {
       if (wanted && hz >= 120) parkPrecisely(System.nanoTime() + wait);
       else LockSupport.parkNanos(wait);
     }
@@ -1108,7 +1119,7 @@ public class Host {
    * consecutive frames stay on the 120 Hz grid / display vsync. Exits immediately on input or control commands.
    */
   private void parkPrecisely(long deadline) {
-    while (wakeCount.get() == turnWakes && Control.QUEUE.isEmpty()) {
+    while (wakeCount.get() == turnWakes && (heldQuery != null || Control.QUEUE.isEmpty())) {
       long rem = deadline - System.nanoTime();
       if (rem <= 0) return;
       if (rem > 1_200_000L) {
@@ -1489,7 +1500,7 @@ public class Host {
         if (!controls.hidden() && needsFrame(r)) render(r);
       }
     });
-    settledTreeFrame = -1;
+    settledTreeRev = -1;
     if (gridHz() < 120) postInputFrames = 4;
   }
 
@@ -1500,8 +1511,16 @@ public class Host {
       if (e != null && e.type() == SimWindow.UP) drag = null;
       return e;
     }
+    if (pendingScript.isEmpty()) {
+      SimWindow.Event e = SimWindow.poll();
+      if (e == null || e.type() != SimWindow.CHAR) {
+        committingRun = null;
+        return e == null || windowTakes(e, now) ? e : null;
+      }
+      pendingScript.add(e);  // typed or pasted (Cmd+V) in the window: it waits for the key before it as a script's does, below
+    }
     SimWindow.Event repeat = pendingScript.peek();
-    if (repeat != null && repeat.type() == REPEAT_ROTARY) {
+    if (repeat.type() == REPEAT_ROTARY) {
       if (now - lastInput < (long) repeat.y() * 1_000_000L) return null;
       pendingScript.remove();
       if (repeat.x() > 1) {
@@ -1509,13 +1528,16 @@ public class Host {
       }
       return new SimWindow.Event(SimWindow.ROTARY, w / 2f, h / 2f, repeat.value());
     }
-    SimWindow.Event e = pendingScript.isEmpty() ? SimWindow.poll() : pendingScript.poll();
-    if (e != null && e.type() == AFTER_INPUT) {
+    if (repeat.type() != SimWindow.CHAR) committingRun = null;
+    else if (committingRun == null) committingRun = runNeedsCommit();
+    if (committingRun != null && now - lastInput < KEY_ANSWER_NANOS && waitsForKey((char) repeat.value(), repeat.y() == SimWindow.PASTED)) return null;
+    SimWindow.Event e = pendingScript.poll();
+    if (e.type() == AFTER_INPUT) {
       answer(afterInput.poll().cmd);
       return null;
     }
-    if (e != null && !windowTakes(e, now)) return null;
-    if (e != null) e = mergeQueued(e);
+    if (!windowTakes(e, now)) return null;
+    e = mergeQueued(e);
     if (e == null || e.type() != DRAG) return e;
     drag = drags.poll();
     return drag.down(now);
@@ -1560,6 +1582,7 @@ public class Host {
     int n = 1;
     for (SimWindow.Event next; (next = pendingScript.peek()) != null && next.type() == e.type(); n++) pendingScript.poll();
     pendingHighSurrogate = 0;
+    committingRun = null;
     System.err.println("[apksim] no window takes keys: dropped " + (e.type() == SimWindow.BACK ? "back"
         : e.type() == SimWindow.KEY ? "key " + (int) e.value() : "text") + (n > 1 ? " (" + n + " events)" : ""));
     return false;
@@ -2200,13 +2223,15 @@ public class Host {
 
   /** {@code now}: the event's time, earlier than the clock's for a swipe's ({@link Drag#swipe}), whose missed moves go with it. */
   private boolean dispatch(SimWindow.Event e, long now, List<Due> missed) {
-    settledTreeFrame = -1;
+    settledTreeRev = -1;
     for (Due m : missed) FlightRecorder.input(m.event(), m.at());  // a replay plays each at its time
     FlightRecorder.input(e, now);
     switch (e.type()) {
       case SimWindow.DOWN, SimWindow.MOVE, SimWindow.UP, SimWindow.CANCEL -> {
         dispatchTouch(e, now, missed);
         if (e.type() == SimWindow.UP) {
+          View focused = focusOf(keyTarget(rootViews()));
+          if (noTextEditor(focused) && LateTrees.drawsItsOwn(focused)) keyUnanswered = focusUnsettled = true;
           if (gridHz() < 120) postInputFrames = 4;
           if (Boolean.getBoolean("apksim.fastTransitions")) fastTransitionMs = 220;
         }
@@ -2695,6 +2720,8 @@ public class Host {
     }
     sendKeyEvent(root, keyboardEvent(now, KeyEvent.ACTION_DOWN, code, meta));
     sendKeyEvent(root, keyboardEvent(now, KeyEvent.ACTION_UP, code, meta));
+    keyUnanswered = true;
+    focusUnsettled = movesFocus(code, focusOf(keyTarget(rootViews())));
     for (int i = modifiers.length - 1; i >= 0; i--) {
       if ((meta & masks[i]) == 0) continue;
       held &= ~(masks[i] | metaSide(masks[i]));
@@ -2740,6 +2767,72 @@ public class Host {
 
   private char pendingHighSurrogate;
 
+  /**
+   * Whether the characters being typed from the script queue, or one of the window's, have one no key types among them; null between such runs.
+   * A view that answers keys later than it takes them (Flutter's: Dart is asked first, on its own thread) would get
+   * "h" of "h\u00e9" after the committed "\u00e9", so the whole run goes to it as committed text ({@link #commitsForLateKeys}).
+   */
+  private Boolean committingRun;
+  /** Whether the last input was a key (or a tap) such a view may not have answered yet: a commit waits KEY_ANSWER_NANOS after it. */
+  private boolean keyUnanswered;
+  /**
+   * Whether that key typed nothing and may move the focus (Tab, Enter), or it was a tap: any character waits then. Until the answer the view
+   * still tells of the field before, so FlightRecorder took the first letters of a password for a name's.
+   */
+  private boolean focusUnsettled;
+
+  /** Tab and Enter, and the arrows in a view with widgets of its own (Flutter): in a game they are its controls, and the letters after them may not wait. */
+  private static boolean movesFocus(int code, View focused) {
+    if (code == KeyEvent.KEYCODE_TAB || code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_NUMPAD_ENTER) return true;
+    boolean arrow = code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN || code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT;
+    return arrow && focused != null && LateTrees.drawsItsOwn(focused);
+  }
+  private static final long KEY_ANSWER_NANOS = 100_000_000L;
+
+  private boolean runNeedsCommit() {
+    for (SimWindow.Event e : pendingScript) {
+      if (e.type() != SimWindow.CHAR) return false;
+      if (!hasMappedKey(keysOf((char) e.value()))) return true;
+    }
+    return false;
+  }
+
+  /** Whether the script queue's next character waits for the answer to the key before it. */
+  private boolean waitsForKey(char ch, boolean pasted) {
+    if (pendingHighSurrogate != 0) return false;  // its first half has waited
+    return keyUnanswered && (focusUnsettled ? noTextEditor(focusOf(keyTarget(rootViews()))) : commitsForLateKeys(ch, pasted));
+  }
+
+  /**
+   * Whether a character is committed to a view that may answer keys late: no key types it, or another of its run, or it
+   * was pasted (the window's run is not all here yet as it begins). Not Enter.
+   */
+  private boolean commitsForLateKeys(char ch, boolean pasted) {
+    return ch >= ' ' && (pasted || committingRun == Boolean.TRUE || !hasMappedKey(keysOf(ch))) && mayAnswerKeysLate(keyTarget(rootViews()));
+  }
+
+  /**
+   * Whether the focused view has an input connection though it does not call itself a text editor
+   * (onCheckIsTextEditor), as Flutter's does: its text field is not a view, and its keys go through another thread.
+   */
+  private static boolean mayAnswerKeysLate(View root) {
+    View focused = focusOf(root);
+    return noTextEditor(focused) && ShadowSimInputMethodManager.connectionTo(focused) != null;
+  }
+
+  /** Whether the focused view does not call itself a text editor. Between two fields Flutter's has no connection either. */
+  private static boolean noTextEditor(View focused) {
+    return focused != null && !focused.onCheckIsTextEditor();
+  }
+
+  private static View focusOf(View root) {
+    return root == null ? null : root.findFocus();
+  }
+
+  private static KeyEvent[] keysOf(char ch) {
+    return KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD).getEvents(new char[] {ch});
+  }
+
   /** PASTED: text put in whole, as an IME commits it; its key events keep touch mode (FLAG_KEEP_TOUCH_MODE), as an IME's do. */
   private void sendChar(char ch, long now, boolean pasted) {
     List<View> roots = rootViews();
@@ -2757,17 +2850,21 @@ public class Host {
       pendingHighSurrogate = 0;
       if (Character.isLowSurrogate(ch)) {
         commitText(root, new String(new char[] {hi, ch}), now, pasted);
+        keyUnanswered = false;
         return;
       }
       commitText(root, String.valueOf(hi), now, pasted);
     }
-    KeyEvent[] events = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD).getEvents(new char[] {ch});
-    if (hasMappedKey(events)) {
+    KeyEvent[] events = keysOf(ch);
+    if (hasMappedKey(events) && !commitsForLateKeys(ch, pasted)) {
       for (KeyEvent k : events) {
         sendKeyEvent(root, pasted ? KeyEvent.changeFlags(k, k.getFlags() | KeyEvent.FLAG_KEEP_TOUCH_MODE) : k);
       }
+      keyUnanswered = true;
+      focusUnsettled = ch < ' ';
     } else {
       commitText(root, String.valueOf(ch), now, pasted);
+      keyUnanswered = false;
     }
   }
 
@@ -2779,12 +2876,24 @@ public class Host {
     return false;
   }
 
+  /**
+   * Text no key types, committed as an input method does: through the connection the focused view already has
+   * ({@link ShadowSimInputMethodManager}). A view InputMethodManager does not serve is asked for one of its own: in a
+   * snapshot run the activity's window keeps the focus while a dialog is on top.
+   */
   private void commitText(View root, String text, long now, boolean pasted) {
     View focused = root.findFocus();
     View target = focused != null ? focused : root;
-    android.view.inputmethod.InputConnection ic = target.onCreateInputConnection(new android.view.inputmethod.EditorInfo());
+    android.view.inputmethod.InputConnection served = ShadowSimInputMethodManager.serves(target)
+        ? ShadowSimInputMethodManager.connectionTo(target)
+        : target.onCreateInputConnection(new android.view.inputmethod.EditorInfo());
+    // Not served yet though an editor: Compose restarts its input in the frame after the focus.
+    android.view.inputmethod.InputConnection ic = served == null && target.onCheckIsTextEditor()
+        ? target.onCreateInputConnection(new android.view.inputmethod.EditorInfo()) : served;
     if (ic != null) {
-      ic.commitText(text, 1);
+      android.os.Handler h = ic.getHandler();  // an editor on another thread names it
+      if (h == null || h.getLooper().isCurrentThread()) ic.commitText(text, 1);
+      else h.post(() -> ic.commitText(text, 1));
       return;
     }
     int flags = pasted ? KeyEvent.FLAG_KEEP_TOUCH_MODE : 0;
@@ -2998,7 +3107,7 @@ public class Host {
     boolean tracing = dev.apksim.trace.PerfettoTracer.enabled;
     if (tracing) dev.apksim.trace.PerfettoTracer.beginSection("apksim", "Host.render");
     try {
-      settledTreeFrame = -1;
+      settledTreeRev = -1;
       lastRenderMs = SystemClock.uptimeMillis();
       dispatchOnDraw(roots);
       var commits = hw.takeCommits(roots);
@@ -3564,13 +3673,13 @@ public class Host {
         if (stack.isEmpty()) return "none";
         String act = stack.peek().get().getClass().getName();
         boolean checkTruncation = !(a.length > 1 && a[1].equals("fast"));
-        if (!checkTruncation && settledTreeFrame == frames && settledTreeBody != null
+        if (!checkTruncation && settledTreeRev == Inspect.rev() && settledTreeBody != null
             && act.equals(settledTreeAct) && pendingScript.isEmpty() && drag == null) {
           return act + "\u001d" + settledTreeBody;
         }
         String body = Nodes.tree(AccessibleWindows.reported(rootViews()), checkTruncation);
         if (!checkTruncation && pendingScript.isEmpty() && drag == null) {
-          settledTreeFrame = frames;
+          settledTreeRev = Inspect.rev();
           settledTreeAct = act;
           settledTreeBody = body;
         }

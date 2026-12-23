@@ -13,7 +13,7 @@ together what three witnesses say: the app's own "fixture ROUTE KEY=VALUE" lines
 route's own colour across the top, so "ran" and "drew" fail apart. Taps go where the app says a widget is ("fixture
 spot NAME=X,Y"), so a missing accessibility tree fails only the cases about it. An app that dies fails the case it
 died in and is launched again for the next. Exit 0 when every case passes, 1 otherwise."""
-import argparse, os, re, shutil, signal, socket, ssl, struct, subprocess, sys, tempfile, threading, time, zlib
+import argparse, json, os, re, shutil, signal, socket, ssl, struct, subprocess, sys, tempfile, threading, time, zipfile, zlib
 from array import array
 from collections import Counter
 from pathlib import Path
@@ -413,41 +413,164 @@ def dialog():
     return "dialog answered yes, sheet closed by Back"
 
 
-@case
-def text():
-    """Typing as `type` and `key` send it: letters, Enter and Backspace as keys, "ö" and "漢" as committed text."""
-    app.open("text")
-    bad = []
+class Typist:
+    """Types into the text route's fields and compares what the app says each holds; every difference is named."""
 
-    def focus(field):
+    def __init__(self):
+        self.bad = []
+
+    def focus(self, field):
         app.tap(field)
         app.wait(rf"fixture text focus={field}", 3, f"focus of {field}")
-        accepting = app.value("text", "accepting", 3)
-        if accepting != f"{field} true":
-            bad.append(f"isAcceptingText in {accepting}")
+        # Said 300 ms after a focus: the field before may still be about to.
+        if app.wait(rf"fixture text accepting={field} (true|false)", 3, f"isAcceptingText in {field}").group(1) != "true":
+            self.bad.append(f"isAcceptingText is false in {field}")
 
-    def typed(field, command, expected):
-        app.here(); app.cmd(command)
-        end, got = time.time() + 1.5, None
+    def typed(self, field, command, expected):
+        app.here()
+        for c in command.split("; "):
+            app.cmd(c)
+        self.holds(field, command, expected)
+
+    def holds(self, field, command, expected):
+        end, got = time.time() + 2.5, None
         while time.time() < end:
             m = re.findall(rf"fixture text {field}=(.*)", app.text(app.mark))
             got = m[-1].strip() if m else got
             if got == expected:
                 return
             time.sleep(0.05)
-        bad.append(f"{field} after '{command}' holds {got or 'what it held'}, not {expected}")
+        self.bad.append(f"{field} after '{command}' holds {got or 'what it held'}, not {expected}")
 
-    focus("plain")
-    typed("plain", "type ö漢", '"ö漢"')
-    typed("plain", "type hello w", '"ö漢hello w"')
-    typed("plain", "key DEL 2", '"ö漢hello"')
-    focus("password"); typed("password", "type s3cret", '"s3cret"')
-    focus("lines"); typed("lines", "type one", '"one"'); typed("lines", "key ENTER", '"one\\n"'); typed("lines", "type two", '"one\\ntwo"')
-    focus("number"); typed("number", "type 12ab34", '"1234"')
+    def done(self, what):
+        if self.bad:
+            raise Failed("; ".join(self.bad))
+        return what
+
+
+@case
+def text():
+    """Typing as `type` and `key` send it: letters, Enter and Backspace as keys, "ö" and "漢" as committed text."""
+    app.open("text")
+    t = Typist()
+    t.focus("plain")
+    t.typed("plain", "type ö漢", '"ö漢"')
+    t.typed("plain", "type hello w", '"ö漢hello w"')
+    t.typed("plain", "key DEL 2", '"ö漢hello"')
+    t.focus("password"); t.typed("password", "type s3cret", '"s3cret"')
+    t.focus("lines"); t.typed("lines", "type one", '"one"'); t.typed("lines", "key ENTER", '"one\\n"'); t.typed("lines", "type two", '"one\\ntwo"')
+    t.focus("number"); t.typed("number", "type 12ab34", '"1234"')
     app.shot("text-typed")
-    if bad:
-        raise Failed("; ".join(bad))
-    return "plain, password, multi-line and digits-only fields"
+    return t.done("plain, password, multi-line and digits-only fields")
+
+
+@case
+def text_editing():
+    """The caret, the selection and Enter by keys; letters no key types (é, an emoji's two halves) in their place among
+    typed ones, whether in one `type` or right after a key: the engine asks Dart about a key before its field gets it."""
+    app.open("text", "text_editing")
+    t = Typist()
+    t.focus("plain")
+    t.typed("plain", "type héllo wörld 😀 漢!", '"héllo wörld 😀 漢!"')
+    t.typed("plain", "key DEL 3; type ß", '"héllo wörld 😀ß"')
+    # Only the first waits for the key before it: with 200 ms for each this took 4 s.
+    t.typed("plain", "key DEL; type " + "😀" * 20, '"héllo wörld 😀' + "😀" * 20 + '"')
+    t.typed("plain", "key DEL 20; type ß", '"héllo wörld 😀ß"')
+    t.typed("plain", "key DEL 3", '"héllo wörld"')
+    t.typed("plain", "key DPAD_LEFT 5 shift; type W", '"héllo W"')
+    t.typed("plain", "key DPAD_LEFT 2; type _", '"héllo_ W"')
+    t.typed("plain", "key MOVE_HOME; key FORWARD_DEL", '"éllo_ W"')
+    t.typed("plain", "key A ctrl; type all", '"all"')
+    t.typed("plain", "key A ctrl; type ünï", '"ünï"')
+    app.here(); app.cmd("key ENTER")
+    want(app.value("text", "submitted", 3), "plain", "the field Enter submits")
+    t.focus("lines")
+    t.typed("lines", "type a b; key ENTER; type é; key DPAD_UP; type z", '"az b\\né"')
+    t.focus("password"); t.typed("password", "type Zé9!", '"Zé9!"')
+    app.shot("text-edited")
+    return t.done("caret, selection, delete, submit, accents and an emoji among keys")
+
+
+@case
+def text_recorded():
+    """The flight recorder leaves out what is typed into a password field, which only its input type tells here."""
+    app.cmd("rec on input")
+    app.open("text", "text_recorded")
+    t = Typist()
+    t.focus("plain"); t.typed("plain", "type qwz", '"qwz"')
+    t.focus("password"); t.typed("password", "type jvké", '"jvké"')
+    # Sent at once, as a script does: the focus moves only when Dart has answered the Tab (two: the fixture's Focus around a field takes one).
+    t.focus("plain"); t.typed("password", "key TAB 2; type jvkxyj", '"jvkéjvkxyj"')
+    # A tap moves it as late.
+    x, y = app.spot("password")
+    t.focus("plain"); t.typed("password", f"tap {x} {y}; type mnbk", '"jvkéjvkxyjmnbk"')
+    app.cmd("rec save 60 " + str(shots / "typed.apkrec"))
+    end = time.time() + 10
+    while not zipfile.is_zipfile(shots / "typed.apkrec"):  # a worker writes it
+        if time.time() > end:
+            raise Failed(f"no recording in 10 s: {app.cmd('rec status')}")
+        time.sleep(0.05)
+    app.cmd("rec off")
+    with zipfile.ZipFile(shots / "typed.apkrec") as z:
+        events = [json.loads(line) for line in z.read("input.jsonl").decode().splitlines()]
+    chars = "".join(chr(int(e["v"])) for e in events if e.get("ev") == "char" and not e.get("redacted"))
+    left_out = sum(1 for e in events if e.get("ev") == "char" and e.get("redacted"))
+    if not chars.endswith("qwz") or left_out < 14:
+        t.bad.append(f"the recording ends with the characters {chars[-8:]!r} and left out {left_out}, not 'qwz' and 14")
+    # On a busy Mac Dart took 70 ms to move the focus, and the first letter was in the recording.
+    for what, ev in (("Tab", "key"), ("tap", "up")):
+        last = max(i for i, e in enumerate(events) if e.get("ev") == ev)
+        waited = events[last + 1]["w"] - events[last]["w"]
+        if waited < 90:
+            t.bad.append(f"the first letter went out {waited} ms after the {what}, not 100")
+    return t.done("3 characters recorded, 14 of a password left out, 6 of them right after the Tab to its field, 4 after a tap")
+
+
+@case
+def text_replayed():
+    """`apksim replay` of a `type` with letters no key types: in their order, as when it was recorded."""
+    app.start("--rec", "all", "--rec-checkpoint", "0")
+    end = time.time() + 20
+    while not (said := app.cmd("rec checkpoint now", ok=False)).startswith("checkpoint #"):
+        if time.time() > end:
+            raise Failed(f"no checkpoint: {said}")
+        time.sleep(0.3)
+    app.open("text", "text_replayed")
+    t = Typist()
+    # Dart often answers a key before the next event: enough of them that some would be late.
+    text = "aébécédéféhéjékélémé" * 6
+    t.focus("plain"); t.typed("plain", "type " + text, f'"{text}"')
+    bundle = out / "typed-all.apkrec"
+    bundle.unlink(missing_ok=True)
+    app.cmd("rec save 60 " + str(bundle))
+    end = time.time() + 15
+    while not zipfile.is_zipfile(bundle):  # a worker writes it
+        if time.time() > end:
+            raise Failed(f"no recording in 15 s: {app.cmd('rec status')}")
+        time.sleep(0.1)
+    app.quit()
+    done = subprocess.run([args.launcher, "replay", "--headless", "--out", str(out / "replayed"), "--compare", "none", str(bundle)],
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=90, env=os.environ | {"APKSIM_STANDBY": "0", "APKSIM_LOGCAT": "1", "APKSIM_NO_DEFAULTS": "1", "APKSIM_DEVICE_PROFILE": ""})
+    (out / "replayed.log").write_text(done.stdout + done.stderr)
+    held = re.findall(r"fixture text plain=(.*)", done.stdout + done.stderr)
+    want(held[-1].strip() if held else None, f'"{text}"', f"the field after the replay (exit {done.returncode}, {out}/replayed.log)")
+    return "letters and accents in order"
+
+
+@case
+def text_pasted():
+    """Cmd+V in the window: text with letters no key types, and Tabs in it, arrives in order (scripts/jdi/Paste.java stands in for the window)."""
+    debug = args.port + 1
+    app.start("--debug", str(debug))
+    app.open("text", "text_pasted")
+    t = Typist()
+    t.focus("plain")
+    for text, field, expected in (("héllo wörld", "plain", '"héllo wörld"'), ("!\t\ts3crét", "password", '"s3crét"')):
+        app.here()
+        subprocess.run(["java", str(ROOT / "scripts/jdi/Paste.java"), str(debug), text], check=True, timeout=60)
+        t.holds(field, f"Cmd+V of {text!r}", expected)
+    app.quit()
+    return t.done("accents among letters, and a Tab to the password field")
 
 
 @case
@@ -516,8 +639,80 @@ def texture_producer():
 
 @case
 def semantics():
-    """The tree as an app on a device without a screen reader is asked for it: nothing switched on first."""
+    """The tree as an app on a device without a screen reader is asked for it: nothing switched on first. Flutter builds
+    it only while accessibility is on, which the first query of it turns on, and what only watches does not."""
+    app.start()
+    app.cmd("settle 1000"); app.shot("semantics-before"); app.cmd("viewtree")
+    if "semantics=true" in app.text():
+        raise Failed("accessibility was turned on before anything asked for the tree")
+    first = app.cmd("nodes")
+    if "home" not in first or "accessibility=on" not in app.cmd("screenreader status"):
+        raise Failed(f"the first query answered {first[:200]!r}")
     app.open("semantics")
+    named_nodes()
+    found = json.loads(app.cmd("ui find desc=Press me"))
+    want(found["count"], 1, "ui find's count of the button")
+    if not app.cmd("wait until desc=A checkbox timeout=3000").startswith("ok"):
+        raise Failed("wait until does not see the checkbox")
+    x, y = app.spot("press")
+    at = json.loads(app.cmd(f"ui at {x} {y}"))
+    want((at["node"]["type"], at["node"].get("semantics", {}).get("desc"), at["id"]),
+         ("virtual", "Press me", found["nodes"][0]["id"]), "what ui at finds on the button")
+    want(json.loads(app.cmd(f"ui node {at['id']}")).get("bounds"), found["nodes"][0]["bounds"], "ui node's bounds")
+    # A box's tap asks for the opposite of what was last built, so the first tap (named_nodes) has to be in the tree
+    # before the second one: until then a stale tree says what the second tap is about to make true.
+    first = checkbox_becomes("On")
+    before = json.loads(app.cmd("ui rev"))["rev"]
+    app.here(); app.cmd("tap-text A checkbox")
+    want(app.value("semantics", "checked"), "false", "the checkbox after a second tap")
+    second = checkbox_becomes("Off", f" since={before}")
+    letters_in_both()
+    return (f"labels, a button and a checkbox by name; ui find, at, node and tree; wait until; "
+            f"taps in the tree after {first * 1000:.0f} and {second * 1000:.0f} ms, letters in ui tree with nodes")
+
+
+def letters_in_both():
+    """A letter `nodes` already has is in the next `ui tree` too: Flutter tells of it after the frame that drew it, so
+    the revision has to move without a frame."""
+    app.open("text"); app.tap("plain"); app.wait(r"fixture text focus=plain", 3, "focus of plain")
+    typed, behind = "", []
+    for letter in "qwertzuiop":
+        app.cmd("ui tree"); app.cmd(f"type {letter}"); typed += letter
+        end = time.time() + 3
+        while True:
+            app.cmd("ui tree")
+            if typed in app.cmd("nodes"):
+                break
+            if time.time() > end:
+                raise Failed(f"nodes never had '{typed}' typed into the field")
+        if typed not in app.cmd("ui tree"):
+            behind.append(letter)
+    want(behind, [], "the letters nodes has and ui tree has not")
+
+
+def checkbox_becomes(state, since="", seconds=5):
+    """How long `ui tree` took to say the checkbox is `state`."""
+    start = time.time()
+    while True:
+        said = [n["semantics"].get("toggle") for n in ui_nodes(json.loads(app.cmd(f"ui tree{since}")))
+                if n.get("semantics", {}).get("desc") == "A checkbox"]
+        if said == [state]:
+            return time.time() - start
+        if time.time() - start > seconds:
+            raise Failed(f"the checkbox in ui tree{since} is {said} {seconds} s after the app said {state}")
+        time.sleep(0.02)
+
+
+def ui_nodes(t):
+    todo, out = [*t.get("windows", [])], []
+    while todo:
+        n = todo.pop()
+        out.append(n); todo += n.get("children", [])
+    return out
+
+
+def named_nodes():
+    """`nodes` has the page's labels, and taps by them arrive."""
     nodes = app.cmd("nodes")
     missing = [w for w in ("A heading", "A picture of nothing", "Press me", "A checkbox", "50 percent") if w not in nodes]
     if missing:
@@ -529,19 +724,20 @@ def semantics():
     want(app.value("semantics", "pressed"), "Press me", f"the button ({answer})")
     app.cmd("tap-text A checkbox")
     want(app.value("semantics", "checked"), "true", "the checkbox")
-    return "labels, a button and a checkbox by name"
 
 
 @case
 def semantics_screenreader():
-    """The same after `screenreader on`, when AccessibilityManager reports itself enabled."""
+    """The same with `screenreader on`, when AccessibilityManager reports a screen reader too."""
+    app.start()
     app.cmd("screenreader on")
-    try:
-        app.wait(r"fixture app semantics=true", 5, "semantics asked for")
-        return semantics()
-    finally:
-        if app.alive():
-            app.cmd("screenreader off", ok=False)
+    app.wait(r"fixture app semantics=true", 5, "semantics asked for")
+    app.open("semantics")
+    named_nodes()
+    said = app.cmd("screenreader first")
+    app.cmd("screenreader off")
+    app.wait(r"fixture app semantics=false", 5, "semantics off again: no query turned it on")
+    return f"labels, a button and a checkbox by name; the reader says {said[:60]}"
 
 
 @case

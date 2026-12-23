@@ -768,9 +768,10 @@ public class ShadowSimUiAutomation extends ShadowUiAutomation {
     @Implementation
     @Override
     protected void sendAccessibilityEvent(AccessibilityEvent event) {
-      super.sendAccessibilityEvent(event);
+      if (TestActivities.testRun()) super.sendAccessibilityEvent(event);  // keeps every event for a test to read
       Uia.onEvent(event);
       ScreenReader.onEvent(event);
+      Inspect.bump();  // a view's own tree changes without a frame of its window
     }
 
     /**

@@ -6,20 +6,21 @@ Usage: ui-inspect-check.py PORT [--file REMOTE LOCAL] [--minified]
 On a running test app (scripts/ci-smoke.sh starts one): the tree's shape (windows, views, Compose layout nodes, an
 AndroidView's views back under their layout node), XML provenance through <include> and <merge>, ids that stay the same
 across snapshots, `since` (unchanged, and no calls table twice), a tree fifty levels deep, the hit test over views and
-Compose, `ui node` for both, `ui find` by test tag and by resource id, the join to `nodes tree ids`, composables' names and call sites after `ui names on` and `recreate`, recomposition
-counts after taps, their reset, views' XML attributes, and the launcher screen's lazy list after a fling.
+Compose, `ui node` for both, the nodes a view publishes itself, `ui find` by test tag and by resource id, the join to `nodes tree ids`, composables' names and call sites after `ui names on` and `recreate`, recomposition
+counts after taps, their reset, views' XML attributes, the launcher screen's lazy list after a fling, and what `tap-text` finds.
 --file REMOTE LOCAL: the FILE form too, where REMOTE is the path as the instance sees it (in a container, /work/...)
 and LOCAL the same file from here.
 --minified: the instance runs the test app's R8 build (:app:assembleMinified), where Compose's classes have other
 names: the tree must still come, with the Compose content read from accessibility and `unavailable` saying so, and
 names and counts must answer that they are unavailable rather than fail.
 """
-import argparse, json, socket, sys, time
+import argparse, json, re, socket, sys, time
 
 ap = argparse.ArgumentParser()
 ap.add_argument("port", type=int)
 ap.add_argument("--file", nargs=2, metavar=("REMOTE", "LOCAL"))
 ap.add_argument("--minified", action="store_true")
+ap.add_argument("--late", action="store_true", help="also what turns accessibility on for the rest of the process (--minified always does it: ci-smoke ends that instance)")
 args = ap.parse_args()
 
 sock = socket.create_connection(("127.0.0.1", args.port), timeout=120)
@@ -144,6 +145,120 @@ def lazy_list():
     check(seen > 0 and not bad, f"a flung lazy list is still read as layout nodes ({str(bad)[:200]})")
 
 
+def own_nodes():
+    """The nodes a view publishes itself, not Compose's: in the tree under `nodes tree ids`' ids, found by `ui at`."""
+    say("open apksim://cyclic-nodes")
+    settle()
+    _, nodes = tree()
+    own = [n for n in nodes if n["type"] == "virtual"]
+    host = own[0]["id"].split(":")[0] if own else "none"
+    check(sorted(n["semantics"].get("text") for n in own) == ["cyclic: node 1", "cyclic: node 2", "cyclic: node 3"]
+          and sorted(n["id"] for n in own) == [f"{host}:{i}" for i in (1, 2, 3)] and any(n["id"] == host for n in nodes),
+          f"a view's own nodes are in the tree, once each though listed often ({[n['id'] for n in own]})")
+    check(own and all(n["id"] in say("nodes tree ids") for n in own), "under the ids `nodes tree ids` gives them")
+    check(own and ask("ui node " + own[0]["id"]).get("semantics") == own[0]["semantics"], "`ui node` has what the tree has of one")
+    # Ids from `nodes tree ids`, with no `ui tree` of this screen yet; one of the two numbers is negative.
+    say("open apksim://own-nodes")
+    settle()
+    bars = {r[5]: r[8] for r in (r.split("\t") for r in say("nodes tree ids").split("\x1e")) if len(r) > 8 and r[5].startswith("bar ")}
+    check(len(bars) == 2 and bars["bar 2"].endswith(":-2"), f"a chart's bars are in `nodes tree ids` ({bars})")
+    said = {text: say("ui node " + key) for text, key in bars.items()}
+    check(len(said) == 2 and all(s.startswith("{") and json.loads(s)["semantics"]["text"] == text for text, s in said.items()),
+          f"`ui node` finds them with no `ui tree` before it ({said})")
+    tree()
+    say("back")
+    settle()
+    gone = say(f"ui node {bars.get('bar 1')}")
+    check(gone.startswith("error: no node"), f"and says they are gone with their screen ({gone[:120]})")
+
+
+def charts_without_bars():
+    """A view with its own nodes that has none to give, or throws, holds up or breaks a query no more than it must."""
+    say("open apksim://own-nodes?bars=none")
+    settle()
+    say("nodes")  # waits up to 3 s for its first
+    say("recreate")
+    settle()
+    start = time.monotonic()
+    say("nodes")
+    took = time.monotonic() - start
+    check(took < 2, f"an empty chart that was waited for once is not waited for again after `recreate` ({took:.1f} s)")
+    say("back")
+    say("open apksim://own-nodes?bars=broken")
+    settle()
+    reply = say("nodes")
+    check(reply.startswith("error:") and "a chart with broken nodes" in reply, f"a view that throws as its nodes are read is an error line ({reply[:160]})")
+    t = say("ui tree")
+    check(t.startswith("{") and "a chart with broken nodes" in t, f"and a note in `ui tree` ({t[:160]})")
+    check(say("ping") == "pong", "the app lives on")
+    say("back")
+    settle()
+
+
+def empty_beside():
+    """An empty chart that is made again before it could be waited for, or has one of its class with bars beside it: 3 s all the same."""
+    for bars, what in (("churn", "made again every 200 ms"), ("mixed", "beside a full one of its class")):
+        say("open apksim://own-nodes?bars=" + bars)
+        time.sleep(1)  # on the screen; `settle` would wait for the charts being made
+        other = socket.create_connection(("127.0.0.1", args.port), timeout=12)
+        g = other.makefile("rw", encoding="utf-8", newline="\n")
+        start = time.monotonic()
+        g.write("nodes\n")
+        g.flush()
+        try:
+            g.readline()
+            took = f"{time.monotonic() - start:.1f} s"
+        except OSError:
+            took = None
+        check(took is not None, f"an empty chart {what} does not hold a query for good ({took})")
+        if took is None:
+            sys.exit(1)  # nothing after it is answered either
+        other.close()
+        say("back")
+        settle()
+
+
+def renamed_bar():
+    """A node renamed with an event and no frame, while `screenreader on` keeps accessibility on: neither tree is an old one."""
+    say("screenreader on")
+    say("open apksim://own-nodes?bars=renamed")
+    settle()
+    say("tap 400 900")
+    time.sleep(0.2)  # the bar is renamed 2 s after the click
+    before, fast = say("ui tree"), say("ui-tree fast")
+    check("bar 1" in before and "bar 1" in fast, "a bar has its first name")
+    time.sleep(2.5)
+    after = say(f"ui tree since={json.loads(before)['rev']}")
+    check("bar one" in after, f"`ui tree since` has the new one ({after[:80]})")
+    check("bar one" in say("ui-tree fast"), "`ui-tree fast` too")
+    say("back")
+    say("screenreader off")
+    settle()
+
+
+def late_chart():
+    """`wait until` for a node of a view that comes only after it is asked, and keeps its nodes to itself until accessibility is on."""
+    say("open apksim://own-nodes?bars=late")
+    answer = say("wait until text=bar 1 timeout=4000")
+    check(answer.startswith("ok"), f"wait until sees a screen that builds its tree only once asked, shown after the wait began ({answer[:160]})")
+    say("back")
+    settle()
+
+
+def taps_by_name():
+    """tap-text: the whole text or description first, wherever it is, then a line of one, then a hint (apksim://labels)."""
+    say("open apksim://labels")
+    settle()
+    for name, reached in (("Settings", "button Settings"), ("send", "tab Send"), ("Tab 1 of 3", "tab Receive"),
+                          ("Search notes or merchants", "field Search")):
+        answer = say("tap-text " + name)
+        settle()
+        said = re.findall(r'text="tapped: ([^"]*)"', say("nodes"))
+        check(answer.startswith("tapped ") and said == [reached], f"tap-text {name} reaches the {reached} ({answer}; {said})")
+    for part in ("Tab 1", "Search notes", "Sen"):
+        check(say("tap-text " + part) == "not found: " + part, f"tap-text {part}: a part of a line or of a hint is not found")
+
+
 def main():
     say("restart apksim://inspect?cells=8&depth=40")
     settle()
@@ -151,6 +266,7 @@ def main():
     check("rev" in status and "captures" in status, f"`ui` answers its state ({str(status)[:120]})")
     if args.minified:
         minified()
+        late_chart()
         return
     check(status["names"] == "off" and status["recompositions"] == "off", "names and recomposition counts are off until asked for")
 
@@ -291,6 +407,14 @@ def main():
           f"a view has the attributes its XML set ({str(attrs)[:140]})")
     check(ask("ui attributes off").get("attributes") == "off" and ask("ui names off").get("names") == "off", "attributes and names off again")
     lazy_list()
+    own_nodes()
+    charts_without_bars()
+    taps_by_name()
+    renamed_bar()
+    empty_beside()
+    check("accessibility=on" not in say("screenreader status"), "an app of views and Compose is not told that its tree is read")
+    if args.late:
+        late_chart()
 
 
 try:

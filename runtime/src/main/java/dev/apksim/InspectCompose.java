@@ -754,6 +754,35 @@ final class InspectCompose {
     }
   }
 
+  /**
+   * The nodes a view that is not Compose's answers for itself (a chart's bars, a Flutter app's whole screen), over its
+   * child views, under the ids `nodes tree ids` gives them. A box that says and does nothing is looked through by `ui at`.
+   */
+  static void provided(View v, InspectTree.N n, InspectTree.Ctx c) {
+    try {
+      AccessibilityNodeProvider p = v.getAccessibilityNodeProvider();
+      AccessibilityNodeInfo root = p == null ? null : p.createAccessibilityNodeInfo(AccessibilityNodeProvider.HOST_VIEW_ID);
+      if (root == null) return;
+      A11yWalk w = new A11yWalk();
+      w.stack.push(new A11yLevel(null, root));
+      virtual(p, w, Long.MAX_VALUE, true);
+      for (InspectTree.N k : w.out) {
+        asVirtual(k, n.id);
+        n.add(k);
+        c.snap.nodes += count(k);
+      }
+    } catch (RuntimeException | LinkageError e) {
+      note(c, "a view: " + v.getClass().getName() + " threw as its accessibility nodes were read (" + e + ")");
+    }
+  }
+
+  private static void asVirtual(InspectTree.N n, int hostId) {
+    n.type = InspectTree.VIRTUAL;
+    n.hostId = hostId;
+    if (n.sem.text == null && n.sem.desc == null && (n.sem.flags & (CLICK | LONG_CLICK | EDITABLE | SCROLL)) == 0) n.flags |= InspectTree.BARE;
+    if (n.kids != null) for (InspectTree.N k : n.kids) asVirtual(k, hostId);
+  }
+
   private static int count(InspectTree.N n) {
     int total = 1;
     if (n.kids != null) for (InspectTree.N k : n.kids) total += count(k);
