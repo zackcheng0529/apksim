@@ -101,7 +101,8 @@ against the AVD (`scripts/avd-check.py`).
 Use `apksim maestro` for flows that stop the app, launch it cold or clear its data. Put `adb` and the Maestro CLI
 on PATH. This integration was tested on macOS and in the Linux image (arm64) with Maestro 2.2.0. It depends on that
 version's Android driver. Its typing (`inputText`, `eraseText`, `pressKey`), `stopApp` and `clearState` were also
-run with Maestro 2.13.0 on macOS; other versions have not been tried. Install grpcio in a virtual environment, then
+run with Maestro 2.13.0 on macOS, and a flow on a Flutter app (ids, text, `inputText`, `takeScreenshot`, `stopApp`,
+`clearState`) with Maestro 2.14.0; other versions have not been tried. Install grpcio in a virtual environment, then
 run the flow with the APK it targets. In a container, use [an image built on
 apksim's](linux-docker.md#maestro-in-docker).
 
@@ -111,6 +112,13 @@ source .venv/bin/activate
 python3 -m pip install grpcio
 apksim maestro app.apk flow.yaml
 ```
+
+`--launch=OPTION` before the APK gives every start of the app an option of apksim, one word each:
+`apksim maestro --launch=--no-network --launch=--device --launch=tablet app.apk flow.yaml`. Without it the app starts
+as `apksim app.apk` does: a phone, with the network.
+
+In a Flutter app Maestro finds what the app gives a semantics label or identifier (`Semantics(identifier: ...)` is the
+`id`), as on a device.
 
 The runner takes `maestro-client.jar` from the Maestro on PATH, else from `~/.maestro/lib`. For another installation
 pass `--client PATH` before the APK. It runs `maestro test` headless on a temporary device with its own app data.

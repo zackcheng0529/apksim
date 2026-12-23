@@ -41,6 +41,8 @@ import java.util.List;
  *       arguments (Maestro 2.13), then {@code true} or {@code false}, what the injection answered;</li>
  *   <li>{@code motion ACTION FINGERS}: one motion event of that masked action through UiAutomation, for the finger with the
  *       last index, then {@code true} or {@code false};</li>
+ *   <li>{@code screenshot}: UiAutomation's screenshot from this thread, as Maestro 2.14's driver takes it: its width
+ *       and height, or {@code null};</li>
  *   <li>{@code finish}: {@code ok}, and the instrumentation finishes.</li>
  * </ul>
  */
@@ -114,6 +116,10 @@ public class UiServer extends MonitoringInstrumentation {
           }
           case "key" -> out.println(key(Integer.parseInt(a[1]), Integer.parseInt(a[2]), a.length > 3));
           case "motion" -> out.println(motion(Integer.parseInt(a[1]), Integer.parseInt(a[2])));
+          case "screenshot" -> {
+            android.graphics.Bitmap shot = getUiAutomation().takeScreenshot();
+            out.println(shot == null ? "null" : shot.getWidth() + " " + shot.getHeight());
+          }
           case "finish" -> {
             out.println("ok");
             finished = true;

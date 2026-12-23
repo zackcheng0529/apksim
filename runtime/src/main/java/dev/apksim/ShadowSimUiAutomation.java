@@ -140,8 +140,52 @@ public class ShadowSimUiAutomation extends ShadowUiAutomation {
     return info;
   }
 
+  /**
+   * In a running instance (a tool's instrumentation over adb: Maestro's driver, Appium's), before the screen is read: a
+   * view that says what it shows only while accessibility is on, as a Flutter app's, is told so and waited for
+   * ({@link LateTrees}). On a device UiAutomation's connection turned accessibility on, and the app had its tree long
+   * before the tool's first question; here the root's only child was null, and the tool saw an empty screen. On the main
+   * thread it is told and not waited for: its tree comes with a later frame.
+   */
+  private static void lateTrees() {
+    if (TestActivities.testRun()) return;
+    if (Looper.myLooper() == Looper.getMainLooper()) {
+      LateTrees.waking(Host.rootViews());
+      return;
+    }
+    try {
+      while (onMain(() -> LateTrees.waking(Host.rootViews()))) Thread.sleep(10);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    }
+  }
+
+  /**
+   * In a running instance, the display as `adb shell screencap` has it (Host's `shot --display`). Robolectric's draws each
+   * window's views instead, which leaves out what an engine or a player draws into a surface (all of a Flutter app), and
+   * from a tool's thread it threw before that ("Querying activity state off main thread is not allowed": Maestro 2.14's
+   * takeScreenshot, which asks its driver and not screencap).
+   */
+  @Implementation
+  @Override
+  protected android.graphics.Bitmap takeScreenshot() throws Exception {
+    if (TestActivities.testRun()) return super.takeScreenshot();
+    java.nio.file.Path shot = java.nio.file.Files.createTempFile("uiautomation-", ".png");
+    try {
+      String r = AdbShell.control("shot", "--display", shot.toString());
+      if (!r.equals("ok")) {
+        System.err.println("[apksim] UiAutomation.takeScreenshot: " + r);
+        return null;  // as on a device that could not capture
+      }
+      return android.graphics.BitmapFactory.decodeFile(shot.toString());
+    } finally {
+      java.nio.file.Files.deleteIfExists(shot);
+    }
+  }
+
   @Implementation
   protected AccessibilityNodeInfo getRootInActiveWindow() {
+    lateTrees();
     return onMain(() -> {
       Uia.connect(real);
       return activeRoot();
@@ -164,6 +208,7 @@ public class ShadowSimUiAutomation extends ShadowUiAutomation {
 
   @Implementation
   protected List<AccessibilityWindowInfo> getWindows() {
+    lateTrees();
     return onMain(() -> {
       Uia.connect(real);
       return windowInfos();

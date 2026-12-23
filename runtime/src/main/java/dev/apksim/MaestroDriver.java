@@ -42,6 +42,11 @@ public final class MaestroDriver {
     return new InetSocketAddress(InetAddress.getLoopbackAddress(), 0);
   }
 
+  /** For the driver of Maestro 2.14, which names an address of every interface with the port (forPort before). */
+  public static SocketAddress address(SocketAddress ignored) {
+    return address(0);
+  }
+
   public static synchronized void started(Object grpc) throws ReflectiveOperationException {
     hostPort = (int) grpc.getClass().getMethod("getPort").invoke(grpc);
     server = grpc;
@@ -84,6 +89,9 @@ public final class MaestroDriver {
           code.insertBefore(call, new MethodInsnNode(Opcodes.INVOKESTATIC, BRIDGE, "address", "(I)Ljava/net/SocketAddress;", false));
           call.name = "forAddress";
           call.desc = "(Ljava/net/SocketAddress;)L" + BUILDER + ";";
+          bound = true;
+        } else if (call.owner.equals(BUILDER) && call.name.equals("forAddress") && call.desc.equals("(Ljava/net/SocketAddress;)L" + BUILDER + ";")) {
+          code.insertBefore(call, new MethodInsnNode(Opcodes.INVOKESTATIC, BRIDGE, "address", "(Ljava/net/SocketAddress;)Ljava/net/SocketAddress;", false));
           bound = true;
         } else if (call.owner.equals("io/grpc/Server") && call.name.equals("start") && call.desc.equals("()Lio/grpc/Server;")) {
           code.insert(call, new MethodInsnNode(Opcodes.INVOKESTATIC, BRIDGE, "started", "(Ljava/lang/Object;)V", false));

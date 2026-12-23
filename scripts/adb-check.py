@@ -12,7 +12,8 @@ Runs against the test app (phone device): it opens the Home tab, reads it with `
 `apksim://edittext` with injected keys; then `pm list features`
 and `svc bluetooth disable|enable` on the app's apksim://bluetooth screen; then opens dialogs from `apksim://dialogs` and
 checks which windows UiAutomation, `uiautomator dump --windows` and `nodes` report; and opens its `apksim-qa://` links with
-`open`, `restart` and `am start` (deep_links). With APP_APK (the APK the instance
+`open`, `restart` and `am start` (deep_links); and reads a view that has nodes only while accessibility is on, and takes
+UiAutomation's screenshot (late_tree). With APP_APK (the APK the instance
 runs), `adb install -g` of it grants its runtime permissions, pushed or in an install session, and a plain install does not. Exits non-zero with the reason on the
 first failure. adb comes from PATH, or $ADB.
 """
@@ -539,6 +540,18 @@ def wait_texts(port, want, seconds=10):
         time.sleep(0.3)
 
 
+def late_tree(serial, port):
+    """A view that has its nodes only while accessibility is on, as a Flutter app's, is read by a tool's UiAutomation:
+    on a device its connection turned accessibility on. Here the view's node was a null child of its parent, and Maestro
+    saw an empty screen. Then UiAutomation's screenshot from the tool's thread (Maestro 2.14's), which threw."""
+    adb(serial, "shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", "'apksim://own-nodes?bars=late'")
+    wait_texts(port, ["bar 1", "bar 2"])
+    size = re.search(r"(\d+)x(\d+)", adb(serial, "shell", "wm", "size"))
+    shot = request(port, "screenshot")
+    if not size or shot != f"{size[1]} {size[2]}":
+        fail(f"UiAutomation.takeScreenshot from the server's thread answered {shot!r}, the display is {size and size[0]}")
+
+
 def typed_keys(serial, port):
     """Keys injected through UiAutomation reach a focused text field, by either overload of injectInputEvent, as Maestro
     types (issue 1129): letters, digits, shift by either of its bits, symbols on the number pad, a digit there with Num Lock,
@@ -754,6 +767,7 @@ def main():
         bluetooth(serial, port)
         dumpsys(serial)
         covered_windows(serial, port)
+        late_tree(serial, port)  # last: accessibility stays on after it
         if request(port, "finish") != "ok":
             fail("finish was not answered")
     finally:
@@ -765,7 +779,7 @@ def main():
     if len(sys.argv) == 4:
         granting_install(serial, sys.argv[3])
     print("adb check passed: uiautomator dump, install, am instrument, am broadcast, forward to a local socket,"
-          " UiAutomation read, tap and typed keys, input swipe hold, clear-task, no-history and clear-top starts, deep links, pm list features, svc bluetooth, dumpsys, windows covered by dialogs")
+          " UiAutomation read, tap and typed keys, input swipe hold, clear-task, no-history and clear-top starts, deep links, pm list features, svc bluetooth, dumpsys, windows covered by dialogs, a view with nodes only while accessibility is on, UiAutomation's screenshot")
 
 
 if __name__ == "__main__":

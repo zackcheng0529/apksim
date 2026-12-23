@@ -40,8 +40,8 @@ class Device(grpc.GenericRpcHandler if grpc else object):
     """The CLI keeps one gRPC channel and one adb transport for the entire flow.
     Only their upstreams change when Android would replace the app process."""
 
-    def __init__(self, apk, home):
-        self.apk, self.home = apk, home
+    def __init__(self, apk, home, launch=()):
+        self.apk, self.home, self.launch = apk, home, list(launch)
         self.lock = asyncio.Lock()
         self.proc = self.serial = self.channel = self.driver = None
         self.package = None
@@ -64,7 +64,7 @@ class Device(grpc.GenericRpcHandler if grpc else object):
         permissions = ",".join(op + name for name, op in self.permissions.items())
         self.proc = await asyncio.create_subprocess_exec(
             ROOT / "apksim", "--headless", "--adb", "auto", "--no-relaunch-on-exit",
-            "--jvm", "-Dapksim.maestroPermissions=" + permissions, self.apk, env=env)
+            "--jvm", "-Dapksim.maestroPermissions=" + permissions, *self.launch, self.apk, env=env)
         port = self.home / "tmp" / str(self.proc.pid) / "adb.port"
         for _ in range(600):
             if self.proc.returncode is not None:
@@ -310,7 +310,7 @@ async def run(args):
             for name in ("app.aot", "app.aot.root", "app.aot.release"):
                 if (args.startup_cache / name).exists():
                     (home / name).symlink_to((args.startup_cache / name).resolve())
-        device = Device(args.apk.resolve(), home)
+        device = Device(args.apk.resolve(), home, args.launch)
         rpc = grpc.aio.server(options=[("grpc.max_receive_message_length", 64 << 20)])
         rpc.add_generic_rpc_handlers((device,))
         device.grpc_port = rpc.add_insecure_port(LOCAL + ":0")
@@ -354,6 +354,10 @@ def check(parser, args):
                      + "\nSee https://apksim.dev/latest/adb-device/#maestro")
     if os.getenv("ADB_SERVER_SOCKET") or os.getenv("ANDROID_ADB_SERVER_PORT", "5037") != "5037":
         parser.error("Maestro requires the default local adb server on port 5037")
+    reserved = {"--adb", "--control", "--headless", "--window", "--instrument", "--no-relaunch-on-exit"}
+    for word in args.launch:
+        if word.split("=")[0] in reserved:
+            parser.error(f"--launch={word}: the run sets this itself")
     if not args.apk.exists():  # a folder can be a set of split APKs
         parser.error(f"cannot find the APK {args.apk}")
     if not args.flow:
@@ -369,6 +373,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(prog="apksim maestro", description=__doc__)
     parser.add_argument("--client", type=Path, help="maestro-client.jar (default: the one of the maestro on PATH, else "
                                                     "~/.maestro/lib/maestro-client.jar)")
+    parser.add_argument("--launch", action="append", default=[], metavar="OPTION",
+                        help="an option of apksim for every start of the app, one word each: --launch=--no-network "
+                             "--launch=--device --launch=tablet")
     parser.add_argument("--startup-cache", type=Path, help=argparse.SUPPRESS)  # the launcher's state folder
     parser.add_argument("apk", type=Path)
     parser.add_argument("flow", nargs=argparse.REMAINDER, help="flows or a folder of them, and options of maestro test")

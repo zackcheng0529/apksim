@@ -273,3 +273,19 @@ starts go without: `APKSIM_NO_TRAIN=1` keeps an installed Mac release from train
 run deletes. (Not `APKSIM_NOCACHE`, which also leaves the sandbox off.) Translated classes are not shared: each run
 translates the app again.
 In the Linux image, `docs/linux-docker.md` "Maestro in Docker" has what to add; the script names every missing thing at once.
+
+**Maestro 2.14 and Flutter** (December 2026, a Flutter app with Maestro identifiers, 2.14.0 on a Mac, by `maestro --device localhost:PORT test`
+against an instance started with `--adb PORT`, and by `apksim maestro`). Three things stood in the way:
+- *The driver's server.* 2.14's `grpcServer` makes its builder with `NettyServerBuilder.forAddress(new InetSocketAddress(any, port))`, no longer
+  `forPort(port)`: `MaestroDriver.adapt` threw "Unsupported Maestro driver" in the instrumentation's thread, which ended the instance (exit 10) and left the CLI with
+  an EOFException. It replaces that address too. `scripts/check-maestro-driver.sh` (`MaestroDriverCheck`, quick checks: both shapes on a made-up class, and one with neither still refused).
+- *A screen that says what it shows only while accessibility is on.* On a device UiAutomation's connection turns accessibility on, so a Flutter app has built its
+  semantics tree long before a tool asks. In a running instance nothing did (`Uia.connect` is the test runs' engine), and the FlutterView's node was a null child of its parent ("Null child 0/1" in
+  Maestro's log): every `assertVisible` failed on an empty screen. `ShadowSimUiAutomation.getRootInActiveWindow` and `getWindows` now ask `LateTrees` first, as `uiautomator dump` does, and wait
+  for the first tree (3 s at most) when the caller is not the main thread. Not in a test run (`--instrument`): there `LateTrees` stays out, so UiAutomator in a test APK still sees a Flutter screen as one empty view.
+- *`takeScreenshot`.* 2.14's driver takes it with `UiAutomation.takeScreenshot()` in a gRPC thread. Robolectric's asks for the started activities there
+  ("Querying activity state off main thread is not allowed"), and draws views, which leaves out a surface's pictures. In a running instance it is `shot --display` now, as `screencap`.
+  `adb-check.py` `late_tree`: the test app's `apksim://own-nodes?bars=late` read through the `uiserver` module's UiAutomation, and its new `screenshot` request.
+
+`apksim maestro --launch=OPTION` (`maestro.py`, repeatable, one word each) adds an option to every start of the app: without it a run could not be offline (`--no-network`) or a tablet. The words the run sets
+itself (`--adb`, `--headless`, ...) are refused. Not done: the flow's 9 steps took ~40 s on the Flutter app, most of it Maestro's own waits; `maestro.py` still names 2.2.0 as the version it needs.
