@@ -734,6 +734,13 @@ def main():
     if f"instrumentation:{PKG}/{PKG}.UiServer" not in adb(serial, "shell", "pm", "list", "instrumentation"):
         fail("pm list instrumentation does not list the server")
 
+    # A helper run once for every look at the screen leaves its thread pool behind; a device ends its process.
+    for run in range(3):
+        out = adb(serial, "shell", "am", "instrument", "-w", "-e", "look", "once", f"{PKG}/.UiServer")
+        if "INSTRUMENTATION_RESULT: leftover=0" not in out:
+            fail(f"run {run + 1} of a helper found an earlier run's pool threads alive: {out.strip()}")
+        time.sleep(0.5)
+
     # Started as the Android CLI starts its server: in the background, read until it reports it is listening.
     proc = subprocess.Popen([ADB, "-s", serial, "shell", f"am instrument -w {PKG}/.UiServer &"],
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)

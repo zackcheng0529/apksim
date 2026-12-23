@@ -39,6 +39,7 @@ final class LiveInstrumentation {
   private volatile OutputStream out;
   private final CompletableFuture<Integer> done = new CompletableFuture<>();
   private PackageContext context;
+  private ClassLoader loader;
 
   private LiveInstrumentation(Packages.Installed pkg, ComponentName component, boolean raw, OutputStream out) {
     this.pkg = pkg;
@@ -147,6 +148,7 @@ final class LiveInstrumentation {
     Context base = RuntimeEnvironment.getApplication();
     PackageContext context = new PackageContext(base, pkg.pkg(), loader, assets(pkg.apk()));
     this.context = context;
+    this.loader = loader;
     Instrumentation instr = (Instrumentation) loader.loadClass(component.getClassName()).getDeclaredConstructor().newInstance();
     BY_INSTANCE.put(instr, this);
     System.err.println("[apksim] am instrument: starting " + component.flattenToShortString());
@@ -211,7 +213,42 @@ final class LiveInstrumentation {
       PackageContext c = context;
       new android.os.Handler(android.os.Looper.getMainLooper()).post(c::unregisterAll);
     }
+    endPools(loader);
     done.complete(code);
+  }
+
+  /**
+   * On a device finish() ends the instrumentation's process, and its idle thread pools with it. Here the process is
+   * the app's and stays, so a helper that a harness runs for every look at the screen (eight pool threads a run, never
+   * shut down) reached the 4096 threads a process may have within some 500 runs, and then nothing could start a
+   * thread. The pools ended are those whose threads were started by the instrumentation (they carry its loader as
+   * their context loader, set while its onCreate ran) through a thread factory of its own classes: a pool that app
+   * code made on a test's thread is the app's, which lives on here, and is left alone.
+   */
+  private static void endPools(ClassLoader loader) {
+    if (loader == null) return;
+    try {
+      java.lang.reflect.Field holder = Thread.class.getDeclaredField("holder");
+      holder.setAccessible(true);
+      java.lang.reflect.Field task = holder.getType().getDeclaredField("task");
+      task.setAccessible(true);
+      java.lang.reflect.Field outer = null;
+      for (Thread t : Thread.getAllStackTraces().keySet()) {
+        if (t == Thread.currentThread() || t.getContextClassLoader() != loader) continue;
+        Object h = holder.get(t);
+        Object worker = h == null ? null : task.get(h);
+        if (worker == null || !worker.getClass().getName().equals("java.util.concurrent.ThreadPoolExecutor$Worker")) continue;
+        if (outer == null) {
+          outer = worker.getClass().getDeclaredField("this$0");
+          outer.setAccessible(true);
+        }
+        java.util.concurrent.ThreadPoolExecutor pool = (java.util.concurrent.ThreadPoolExecutor) outer.get(worker);
+        ClassLoader made = pool.getThreadFactory().getClass().getClassLoader();
+        if (made == loader && !pool.isShutdown()) pool.shutdownNow();
+      }
+    } catch (ReflectiveOperationException | RuntimeException e) {
+      System.err.println("[apksim] am instrument: the finished instrumentation's thread pools stay: " + e);
+    }
   }
 
   private void print(String s) {

@@ -69,12 +69,44 @@ public class UiServer extends MonitoringInstrumentation {
   @Override
   public void onCreate(Bundle arguments) {
     super.onCreate(arguments);
+    oneLook = arguments != null && "once".equals(arguments.getString("look"));
     start();
+  }
+
+  private boolean oneLook;
+  private static final String LOOK_THREAD = "uiserver-one-look";
+
+  /**
+   * `-e look once`: a helper as a test harness runs one for every look at the screen. It works on a thread pool of
+   * its own, reports and finishes without shutting the pool down, since on a device finishing ends its process. Its
+   * result {@code leftover} is how many of an earlier run's pool threads are still alive: 0 on a device, always, and
+   * so it must be where the helper shares a process with the app.
+   */
+  private void oneLook() {
+    int leftover = 0;
+    for (Thread t : Thread.getAllStackTraces().keySet()) if (t.getName().equals(LOOK_THREAD)) leftover++;
+    java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(4, r -> {
+      Thread t = new Thread(r, LOOK_THREAD);
+      t.setDaemon(true);
+      return t;
+    });
+    Bundle result = new Bundle();
+    try {
+      for (int i = 0; i < 4; i++) pool.submit(() -> { }).get(10, java.util.concurrent.TimeUnit.SECONDS);
+      result.putInt("leftover", leftover);
+    } catch (Exception e) {
+      result.putString("error", e.toString());
+    }
+    finish(0, result);
   }
 
   @Override
   public void onStart() {
     super.onStart();
+    if (oneLook) {
+      oneLook();
+      return;
+    }
     try {
       String version;
       try (InputStream in = getContext().getAssets().open("VERSION")) {
