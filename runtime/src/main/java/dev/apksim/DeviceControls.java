@@ -585,7 +585,7 @@ final class DeviceControls {
         if (op.equals("toggle")) op = recording == null ? "start" : "stop";
         try {
           if (op.equals("start")) {
-            // On a Mac window: H.264 QuickTime through AVFoundation. Headless or on Linux: Motion-JPEG AVI.
+            // On a Mac window: H.264 QuickTime through AVFoundation. Headless or on Linux: Motion-JPEG AVI, or H.264 for a .mp4.
             boolean avi = SimWindow.isHeadless() || (a.length > 2 && a[2].endsWith(".avi"));
             String path = a.length > 2 ? Storage.absolute(a[2]).toString() : newMediaFile(avi ? "avi" : "mov").toString();
             if (recording != null) return "already recording";
@@ -600,7 +600,11 @@ final class DeviceControls {
                 return "error: cannot write the recording: " + e + " (the sandbox denies writes under your home folder except its state folder)";
               }
             }
-            String err = avi ? MjpegRecorder.start(path, w, h) : SimWindow.recordStart(path);
+            // Without a window, a file named .mp4 (what `adb shell screenrecord` is asked for) is H.264 where an
+            // encoder opens: a minute of Motion-JPEG is hundreds of megabytes, which a harness then pulls and uploads.
+            boolean mp4 = avi && path.endsWith(".mp4") && Mp4Recorder.start(path, w, h, 30) == null;
+            SimWindow.screenMp4 = mp4;
+            String err = mp4 ? null : avi ? MjpegRecorder.start(path, w, h) : SimWindow.recordStart(path);
             if (err != null && made) java.nio.file.Files.deleteIfExists(java.nio.file.Path.of(path));
             // Frames reach the AVI only as they are drawn: draw one now, so a still screen is recorded too.
             if (avi && err == null) for (android.view.View root : rootViews()) root.invalidate();
@@ -609,7 +613,10 @@ final class DeviceControls {
             SimWindow.setMenuState(TAG_RECORD, true);
             return "recording to " + path;
           }
-          long ms = MjpegRecorder.recording() ? MjpegRecorder.stop() : SimWindow.recordStop();
+          boolean mp4 = SimWindow.screenMp4;
+          SimWindow.screenMp4 = false;
+          long ms = mp4 ? Mp4Recorder.stop()
+              : MjpegRecorder.recording() ? MjpegRecorder.stop() : SimWindow.recordStop();
           String path = recording;
           recording = null;
           SimWindow.setMenuState(TAG_RECORD, false);

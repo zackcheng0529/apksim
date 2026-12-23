@@ -94,6 +94,10 @@ final class Mp4Recorder {
     return r.finish();
   }
 
+  static boolean recording() {
+    return active != null;
+  }
+
   /** From the capture: the frame just drawn (BGRA, w x h). */
   static void frame(ByteBuffer pixels) {
     Mp4Recorder r = active;

@@ -59,7 +59,7 @@ more than a launch: `adb shell am force-stop PKG` closes every activity and the 
 data emptied, and `adb install -r` of another build launches it again on that build with its data (a cold launch only:
 `APKSIM_STANDBY=0`). After the last two the app is stopped until it is started, as on a device. `--adb emulator:N`
 takes console port N and adb port N + 1 when the harness has a port range of its own. The shell returns exit statuses
-(`adb shell test -e FILE`), and `screenrecord FILE & echo $!` runs as a job that `kill -2` ends.
+(`adb shell test -e FILE`), and `screenrecord FILE.mp4 & echo $!` runs as a job that `kill -2` ends (H.264 on a Mac).
 `scripts/adb-harness-check.py` checks it.
 
 **Not supported:** other apps alongside the running one, new splits into a running instance (relaunch with them),

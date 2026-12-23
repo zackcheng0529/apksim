@@ -150,9 +150,13 @@ final class SimWindow {
     nativePresent(viewerPixels);
   }
 
+  /** The `record` command's headless H.264 movie is on (a test run's own movie takes its frames elsewhere). */
+  static volatile boolean screenMp4;
+
   static void present(ByteBuffer rgba) {
     if (!headless) nativePresent(rgba);
     if (MjpegRecorder.recording()) MjpegRecorder.frame(rgba);
+    if (screenMp4) Mp4Recorder.frame(rgba);
   }
 
   static Event poll() {

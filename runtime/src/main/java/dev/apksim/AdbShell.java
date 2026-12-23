@@ -2022,8 +2022,8 @@ final class AdbShell {
    * screenrecord [--time-limit N] [--size WxH] [--bit-rate BPS] [--verbose] FILE: the control channel's recorder
    * (`record start|stop`), run until the time limit (180 s, the tool's own cap, by default), until the client closes
    * the stream (Ctrl-C on `adb shell screenrecord ...`) or until Ctrl-C is typed in an interactive shell, then
-   * stopped. FILE is a device path, so /sdcard works for `adb pull`. The format is the recorder's (Motion-JPEG AVI
-   * without a Mac window, QuickTime H.264 with one), whatever FILE's name says; --size and --bit-rate are accepted
+   * stopped. FILE is a device path, so /sdcard works for `adb pull`. The format is the recorder's (without a Mac window
+   * H.264 for a .mp4 where an encoder opens, else Motion-JPEG AVI; QuickTime H.264 with one), whatever FILE's name says; --size and --bit-rate are accepted
    * and not applied (the movie is the display's size). The file is at FILE once it returns. Not from the main thread
    * (the app's own executeShellCommand): the wait would stop the app it records.
    */

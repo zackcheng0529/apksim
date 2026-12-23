@@ -168,6 +168,15 @@ def main():
         size = expect("stat -c %s /sdcard/h.mp4", 0)
         if not size.isdigit() or int(size) < 1000:
             fail("the recording is %s bytes" % size)
+        # Where an H.264 encoder opens (every Mac), a file asked for as .mp4 is one, as screenrecord's is: the
+        # Motion-JPEG fallback is some 100 KB a frame, 30 times a second.
+        movie = os.path.join(tempfile.mkdtemp(), "h.mp4")
+        adb("pull", "/sdcard/h.mp4", movie)
+        with open(movie, "rb") as f:
+            head = f.read(12)
+        shutil.rmtree(os.path.dirname(movie))
+        if sys.platform == "darwin" and head[4:8] != b"ftyp":
+            fail("the recording asked for as .mp4 starts with %r" % head)
         expect("kill -2 " + job, 1)
         expect("rm -f /sdcard/h.mp4", 0)
         print("ok: a recording job, force-stop and start (%s bytes recorded)" % size)

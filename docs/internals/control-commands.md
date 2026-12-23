@@ -345,7 +345,8 @@ keys, which some libraries name in `Cipher.getInstance`), passes each to the fir
 NoSuchProviderException at its first read, and an app waiting for it showed a spinner for good
 (`KeyStoreTest.keystoreKeysWorkWithTheWorkaroundProvidersCiphers`, `aKeyNoCipherTakesIsRefusedAndAKeyOneTakesWorks`).
 `record` without a Mac window (headless, Linux) writes Motion-JPEG `.avi` (`MjpegRecorder`, 30 fps, Android's JPEG
-encoder); with a window `.mov` H.264, or `.avi` if the file name says so. Configuration changes recreate activities as on a device (state not in
+encoder), or H.264 when the file is named `.mp4` and an encoder opens (`Mp4Recorder`: what `adb shell screenrecord`
+is asked for); with a window `.mov` H.264, or `.avi` if the file name says so. Configuration changes recreate activities as on a device (state not in
 `rememberSaveable`/`onSaveInstanceState` resets). A command that throws answers `error: ...` instead of ending the app.
 Every answer is one line (`Control.oneLine`: line breaks become `; `), as every client reads one line per command.
 `nodes tree [all]` (every accessibility node with depth, class, id and flags, records split by U+001E: what `scripts/crawl.py`
