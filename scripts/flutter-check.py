@@ -1011,6 +1011,25 @@ def pace_large():
 
 
 @case
+def shader_cache():
+    """Metal finds a shader it compiled in an earlier launch: the GLES library writes a shader's Metal source in another
+    order at each launch, and Metal's cache goes by the text, so a launch once compiled every shader again (1.5 s for
+    260 of them). The first text of each is kept in cache/metal-sources and used again. Three launches of their own."""
+    store = Path(os.environ.get("APKSIM_HOME") or ROOT / "work") / "cache" / "metal-sources"
+    kept, took = [], []
+    for _ in range(3):
+        app.start()
+        took.append(app.first)
+        app.quit()
+        kept.append(set(os.listdir(store)) if store.is_dir() else set())
+    new = kept[2] - kept[1]
+    line = f"{len(kept[2])} sources kept, {len(new)} new in the third launch; first frames after {', '.join(f'{t:.1f}' for t in took)} s"
+    if not kept[2] or len(new) * 10 > len(kept[2]):
+        raise Failed(line)
+    return line
+
+
+@case
 def texture_mode():
     """RenderMode.texture: the same app in a TextureView. A launch of its own."""
     app.start("--activity", ".TextureModeActivity")

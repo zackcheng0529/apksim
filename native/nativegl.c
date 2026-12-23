@@ -17,16 +17,23 @@
 //   Java thread may hold it for a collection to wait for. `lock` guards the two lists here, over neither.
 // What is not done is listed in docs/internals/native.md "Native EGL".
 #if defined(__APPLE__) && defined(__aarch64__)
+#include <CommonCrypto/CommonDigest.h>
+#include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <jni.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "elfloader.h"
 
@@ -58,7 +65,7 @@ typedef struct {
 // ---------------------------------------------------------------- Java (dev.apksim.NativeWindows)
 static JavaVM *vm;
 static jclass helper;
-static jmethodID m_dir, m_open, m_size, m_format, m_covers, m_post, m_close, m_bgra, m_surface, m_java_windows, m_display_ended, m_id;
+static jmethodID m_dir, m_sources, m_open, m_size, m_format, m_covers, m_post, m_close, m_bgra, m_surface, m_java_windows, m_display_ended, m_id;
 
 void nativegl_init(void *jenv) {
   JNIEnv *env = jenv;
@@ -71,7 +78,8 @@ void nativegl_init(void *jenv) {
     return;
   }
   m_dir = (*env)->GetStaticMethodID(env, c, "glesDir", "()Ljava/lang/String;");
-  m_open = !m_dir ? NULL : (*env)->GetStaticMethodID(env, c, "open", "(Landroid/view/Surface;)Ljava/lang/Object;");
+  m_sources = !m_dir ? NULL : (*env)->GetStaticMethodID(env, c, "shaderSources", "()Ljava/lang/String;");
+  m_open = !m_sources ? NULL : (*env)->GetStaticMethodID(env, c, "open", "(Landroid/view/Surface;)Ljava/lang/Object;");
   m_size = !m_open ? NULL : (*env)->GetStaticMethodID(env, c, "size", "(Ljava/lang/Object;)J");
   m_format = !m_size ? NULL : (*env)->GetStaticMethodID(env, c, "format", "(Ljava/lang/Object;)I");
   m_covers = !m_format ? NULL : (*env)->GetStaticMethodID(env, c, "covers", "(Ljava/lang/Object;)Z");
@@ -130,7 +138,7 @@ static JNIEnv *env_for_call(void) {
 }
 
 // ---------------------------------------------------------------- the library
-static char angle_dir[1024], problem[700];
+static char angle_dir[1024], source_dir[1024], problem[700];
 static pthread_once_t dir_once = PTHREAD_ONCE_INIT;
 #define GET_ONE "install the Android SDK's emulator, which has ANGLE, or set APKSIM_GLES_DIR to a folder with ANGLE's libEGL.dylib and libGLESv2.dylib"
 static void find_dir(void) {
@@ -146,7 +154,146 @@ static void find_dir(void) {
     (*env)->ReleaseStringUTFChars(env, dir, chars);
   }
   if (dir) (*env)->DeleteLocalRef(env, dir);
+  jstring sources = (*env)->CallStaticObjectMethodA(env, helper, m_sources, NULL);
+  chars = threw(env, "native EGL") || !sources ? NULL : (*env)->GetStringUTFChars(env, sources, NULL);
+  if (chars) {
+    strlcpy(source_dir, chars, sizeof source_dir);
+    (*env)->ReleaseStringUTFChars(env, sources, chars);
+  }
+  if (sources) (*env)->DeleteLocalRef(env, sources);
   let_go(env, app);
+}
+
+// ---- Metal's shader cache, for ANGLE's sources ----
+// Metal keeps what it compiled from source in a cache on disk, by the source's text. The emulator's ANGLE writes the
+// same shader's Metal source with its declarations in another order at each launch (and numbers its padding members
+// differently), so nothing was ever found there: a Flutter app's 260 shaders were compiled again at every launch,
+// 1.5 s before its first frame. The first text seen of a shader is kept in `source_dir`, under a key that is the same
+// for every order of its blocks, and handed to Metal instead of this launch's: the same program, and one Metal has.
+static IMP metal_compile;  // Metal's newLibraryWithSource:options:error:
+
+static int by_digest(const void *a, const void *b) { return memcmp(a, b, CC_SHA256_DIGEST_LENGTH); }
+
+// One digest for every order of the text's blocks (what a blank line parts), whatever number a padding member has.
+static int source_key(const char *text, size_t length, char hex[2 * CC_SHA256_DIGEST_LENGTH + 1]) {
+  size_t blocks = 1;
+  for (const char *p = text; (p = strstr(p, "\n\n")) != NULL; p += 2) blocks++;
+  unsigned char (*digests)[CC_SHA256_DIGEST_LENGTH] = malloc(blocks * CC_SHA256_DIGEST_LENGTH);
+  if (!digests) return 0;
+  size_t n = 0;
+  for (const char *p = text, *end = text + length; p <= end && n < blocks; n++) {
+    const char *stop = strstr(p, "\n\n");
+    if (!stop) stop = end;
+    CC_SHA256_CTX c;
+    CC_SHA256_Init(&c);
+    const char *from = p;
+    for (const char *q = p; q + 6 < stop; q++) {  // ANGLE_33_pad is hashed as ANGLE__pad
+      if (memcmp(q, "ANGLE_", 6)) continue;
+      const char *digits = q + 6, *after = digits;
+      while (after < stop && *after >= '0' && *after <= '9') after++;
+      if (after == digits || stop - after < 4 || memcmp(after, "_pad", 4)) continue;
+      CC_SHA256_Update(&c, from, (CC_LONG)(digits - from));
+      from = after;
+      q = after;
+    }
+    CC_SHA256_Update(&c, from, (CC_LONG)(stop - from));
+    CC_SHA256_Final(digests[n], &c);
+    p = stop + 2;
+  }
+  qsort(digests, n, CC_SHA256_DIGEST_LENGTH, by_digest);
+  unsigned char all[CC_SHA256_DIGEST_LENGTH];
+  CC_SHA256(digests, (CC_LONG)(n * CC_SHA256_DIGEST_LENGTH), all);
+  free(digests);
+  for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) snprintf(hex + 2 * i, 3, "%02x", all[i]);
+  return 1;
+}
+
+// The text kept under [path], or NULL: malloc'd, with a 0 after it.
+static char *source_kept(const char *path, size_t *length) {
+  int fd = open(path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return NULL;
+  struct stat st;
+  char *text = fstat(fd, &st) || st.st_size <= 0 || st.st_size > (16 << 20) ? NULL : malloc((size_t)st.st_size + 1);
+  if (text && read(fd, text, (size_t)st.st_size) != st.st_size) {
+    free(text);
+    text = NULL;
+  }
+  close(fd);
+  if (!text) return NULL;
+  text[st.st_size] = 0;
+  *length = (size_t)st.st_size;
+  return text;
+}
+
+static void source_keep(const char *path, const char *text, size_t length) {
+  char temporary[1200];
+  snprintf(temporary, sizeof temporary, "%s.%d.%p", path, (int)getpid(), (void *)pthread_self());
+  int fd = open(temporary, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+  if (fd < 0) return;
+  int written = write(fd, text, length) == (ssize_t)length;
+  close(fd);
+  if (!written || rename(temporary, path)) unlink(temporary);  // renamed, so a reader has all of it or none
+}
+
+static id metal_compile_kept(id device, SEL selector, id source, id options, id *error) {
+  typedef id (*Compile)(id, SEL, id, id, id *);
+  const char *text = source && source_dir[0] ? ((const char *(*)(id, SEL))objc_msgSend)(source, sel_registerName("UTF8String")) : NULL;
+  char key[2 * CC_SHA256_DIGEST_LENGTH + 1], path[1200];
+  size_t length = text ? strlen(text) : 0;
+  if (!text || !strstr(text, "ANGLE_") || !source_key(text, length, key)) return ((Compile)metal_compile)(device, selector, source, options, error);
+  snprintf(path, sizeof path, "%s/%s.metal", source_dir, key);
+  size_t kept_length = 0;
+  char *kept = source_kept(path, &kept_length), kept_key[sizeof key];
+  if (kept && (!source_key(kept, kept_length, kept_key) || strcmp(key, kept_key))) {  // not what was written there
+    free(kept);
+    kept = NULL;
+  }
+  if (!kept) source_keep(path, text, length);
+  id library = nil;
+  if (kept && (kept_length != length || memcmp(kept, text, length))) {
+    id string = ((id (*)(id, SEL))objc_msgSend)((id)objc_getClass("NSString"), sel_registerName("alloc"));
+    string = ((id (*)(id, SEL, const char *))objc_msgSend)(string, sel_registerName("initWithUTF8String:"), kept);
+    if (string) {
+      id failed = nil;
+      library = ((Compile)metal_compile)(device, selector, string, options, &failed);
+      ((void (*)(id, SEL))objc_msgSend)(string, sel_registerName("release"));
+    }
+  }
+  free(kept);
+  // This launch's own text for a kept one Metal refuses: its error, if any, is the app's then.
+  return library ? library : ((Compile)metal_compile)(device, selector, source, options, error);
+}
+
+// Once ANGLE, and so Metal, is loaded. A folder with more than 4096 texts is emptied: an app has a few hundred.
+static void metal_sources_install(void) {
+  if (!source_dir[0]) return;
+  char parent[1024];
+  strlcpy(parent, source_dir, sizeof parent);
+  char *slash = strrchr(parent, '/');
+  if (slash) *slash = 0;
+  if (access(parent, W_OK) || (mkdir(source_dir, 0755) && errno != EEXIST)) {  // a sandbox that keeps the caches out
+    source_dir[0] = 0;
+    return;
+  }
+  DIR *d = opendir(source_dir);
+  if (d) {
+    int count = 0;
+    while (readdir(d)) count++;
+    if (count > 4096) {
+      rewinddir(d);
+      for (struct dirent *e; (e = readdir(d)) != NULL;) {
+        char path[1300];
+        snprintf(path, sizeof path, "%s/%s", source_dir, e->d_name);
+        if (e->d_name[0] != '.') unlink(path);
+      }
+    }
+    closedir(d);
+  }
+  id (*create)(void) = dlsym(RTLD_DEFAULT, "MTLCreateSystemDefaultDevice");
+  id device = create ? create() : nil;
+  Method m = device ? class_getInstanceMethod(object_getClass(device), sel_registerName("newLibraryWithSource:options:error:")) : NULL;
+  if (m) metal_compile = method_setImplementation(m, (IMP)metal_compile_kept);
+  if (device) ((void (*)(id, SEL))objc_msgSend)(device, sel_registerName("release"));
 }
 
 // Asked at the load of a library that imports GL or EGL, before anything is loaded.
@@ -224,6 +371,7 @@ static void load_library(void) {
     return;
   }
   fprintf(stderr, "[apksim] native EGL: %s\n", angle_dir);
+  metal_sources_install();
   gles_library(real.GetProcAddress);
   atomic_store(&loaded, 1);
 }

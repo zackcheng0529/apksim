@@ -661,6 +661,20 @@ native code (issues 899 and 1010), which makes its context and draws into a view
   Measured on the Flutter fixture's animation, frames a second before and after, headless: 2560x1600 70 and 120 (in a busier minute 100), 1644x3564 48 and 120,
   1920x1080 116 and 120, 822x1782 120 and 120. A GLES 2 context, or a map that fails, reads as before. `flutter-check.py` `pace_large`; the fixture's window
   case holds a pack buffer of its own across the swaps.
+- *Metal's shader cache, for ANGLE's sources* (`metal_sources_install`, `metal_compile_kept` in nativegl.c). Metal keeps what it compiled from source
+  in a cache on disk and finds it by the source's text. The emulator's ANGLE writes the same shader's Metal source with its declarations in another order at
+  each launch, and numbers its padding members differently (two launches of one app: 129 of 260 texts differed, every one the same blocks in another order,
+  two of them with `ANGLE_33_pad` and `ANGLE_34_pad` exchanged), so the cache never had it: Metal's compiler service compiled a Flutter app's 260 shaders
+  again at every launch, 1.5 s on the raster thread before the first frame (83% of its samples in `glLinkProgram`), and the cache file grew by a launch's
+  worth each time. Once ANGLE is loaded, the device class's `newLibraryWithSource:options:error:` is replaced by one that keeps the first text seen of a
+  shader in `cache/metal-sources`, under a digest that is the same for every order of the text's blocks (what a blank line parts; the padding numbers left
+  out), and hands Metal that text instead of this launch's: the same program, and one its cache has. Only for a text with `ANGLE_` in it; a kept text whose
+  digest is not its file's is written again; a kept text Metal refuses is followed by this launch's own; a folder with more than 4096 texts is emptied;
+  no folder in a beamed instance, which may not read the caches. The functions are the Objective-C runtime's (`-lobjc`), so the loader links no framework
+  for it. Measured, headless, a Flutter app using Realm: first frame 2.3-2.5 s before, 1.0-1.5 s after (the first launch after the change compiles and
+  keeps); the Flutter fixture's 79 texts became 82 in the second launch and stayed 82 for three more, and `flutter-check.py smooth_start`, which failed
+  for a 211 ms frame at a page's first showing, passes. Not done: Java's GLES (`dev.apksim.gl`, which loads ANGLE itself) still compiles at every launch;
+  what is left between the activity resuming and the first frame (0.2-0.7 s) includes ANGLE translating each shader and Metal reading its cache, 260 times, one after the other.
 - *What differs from ANGLE's own answer*: one display (ANGLE's Metal one), whose users are counted as by Android's libEGL (`gles_initialize`, `gles_terminate` in jnigraphics.c, for Java's EGL14 too, on both hosts):
   only the last `eglTerminate` reaches the library, and it frees the contexts and window surfaces that are left (a thread that ends lets go of its context first, by a pthread key older than ANGLE's, `thread_ended`: ANGLE on a Mac hears nothing of it, and does not end a display with a context current;
   the destructors of an app's own keys come after, and their GL calls answer as with no context);

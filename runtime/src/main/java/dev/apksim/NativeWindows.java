@@ -34,6 +34,16 @@ final class NativeWindows {
     return d == null ? null : d.toString();
   }
 
+  /**
+   * The folder for the Metal sources of the GLES library's shaders, or null for none: Metal's own cache finds a shader
+   * only by the text it was compiled from, and the library writes another at each launch (nativegl.c). Not in a beamed
+   * instance, which may not read the caches.
+   */
+  static String shaderSources() {
+    String root = System.getProperty("apksim.cacheRoot");
+    return root == null || BeamSandbox.ON ? null : java.nio.file.Path.of(root, "metal-sources").toString();
+  }
+
   /** Whether a Bitmap's bytes run B, G, R, A here: the order frames are posted in. */
   static boolean bgra() {
     return NativeBitmaps.bgra();
