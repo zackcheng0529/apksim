@@ -44,6 +44,18 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   debug app's main code calling, by a static, super or method-handle call, an interface that only its test APK
   defines is translated for a plain launch as a call to a class, and the entry is kept for test runs (a `NOT_APP`
   answer is not checked again, and `ClassCache.open` gives test runs no key of their own).
+- **Faint lines round a tinted picture in a Flutter app (2026-12-23, found, not fixed):** an `Image` with a `color` (an icon from a
+  PNG, drawn in one colour) has a faint line of that colour along each edge of its box that does not fall on whole pixels, also where
+  the picture is clear; without `color` there is none. Seen in a Flutter app's tab bar at density 1.5 (a 96x97 PNG at 21.33 dp), and
+  again in the sample Flutter app with a 96x97 PNG that is clear at its edges, at 32 and 96 px, moved by sixths of a pixel. The
+  lines are brighter beside the picture's content, as a far smaller mipmap level would be. The cause as far as it was followed:
+  the emulator's ANGLE (ES 3.0 on Metal) does not offer `GL_EXT_texture_border_clamp`, so Impeller's tint shader samples "decal" by
+  hand: it returns clear outside 0..1 and calls `texture()` inside that branch. ANGLE's Metal source keeps the call inside the
+  branch with implicit derivatives (`texture.sample(sampler, coord, bias)`), and Metal leaves those undefined in a pixel whose
+  neighbour took the other branch, which is every pixel on the edge. Not proven by an experiment (one would be: the same source
+  with the sample taken before the branch). Not done: a fix. It belongs in the translation to Metal (a sample hoisted out of
+  the branch, or explicit gradients), which apksim does not own, and rewriting the app's shaders in `nativegl.c` was not tried.
+
 - **Frame pacing to a strict 120 Hz:** remaining stragglers come from CPU raster (~6-7 ms for busy full-screen
   frames, single core) and GPU wait on heavy shaders. Not yet tried: zero-copy GPU output (render into Bitmap memory).
   Measured 2026-12-13 (hwui-gpu-spike.md): that raster cost is the owner's effect screens only (5-9 ms). On the test
