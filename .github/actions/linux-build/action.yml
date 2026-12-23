@@ -107,17 +107,28 @@ runs:
         # Side by side: scripts/build.sh uses JDK 24 on runtime/ and work/, ./gradlew JDK 17 on testapks/composeapp/.
         LOGS="$(mktemp -d)"
         trap 'rm -rf "$LOGS"' EXIT
+        # As `fetch` above, for the test app's libraries, but only when a repository was busy or gone: a compile error fails
+        # at once. What was fetched and built stays, so another try goes on from there.
+        gradlew() {
+          local wait log="$LOGS/gradlew-$BASHPID.out"
+          for wait in 20 60 0; do
+            ./gradlew -q "$@" > "$log" 2>&1 && { cat "$log"; return 0; }
+            cat "$log"
+            [ "$wait" != 0 ] && grep -qE 'status code (429|5[0-9][0-9])|Connection (reset|timed out)|(Connect|Read) timed out' "$log" || return 1
+            echo "::warning::./gradlew could not fetch a library; trying again in $wait s"; sleep "$wait"
+          done
+        }
         apps() {
           export JAVA_HOME="$JAVA_HOME_17_X64"
           cd testapks/composeapp
           if [ "$MINIFIED" = true ]; then
             # Without the lint of a release that nobody ships (it is as long as R8), and with memory for R8.
-            ./gradlew -q -Dorg.gradle.jvmargs="-Xmx6g -Dfile.encoding=UTF-8" :app:assembleMinified -x :app:lintVitalMinified
+            gradlew -Dorg.gradle.jvmargs="-Xmx6g -Dfile.encoding=UTF-8" :app:assembleMinified -x :app:lintVitalMinified
             return
           fi
-          ./gradlew -q :app:assembleDebug :app:assembleDebugAndroidTest :uiserver:assembleDebug :peer:assembleDebug \
+          gradlew :app:assembleDebug :app:assembleDebugAndroidTest :uiserver:assembleDebug :peer:assembleDebug \
             :probe:assembleDebug :webrtc:assembleDebug
-          [ "$TARGET_28" != true ] || ./gradlew -q -Papksim.targetSdk=28 :app:assembleDebug :app:assembleDebugAndroidTest
+          [ "$TARGET_28" != true ] || gradlew -Papksim.targetSdk=28 :app:assembleDebug :app:assembleDebugAndroidTest
         }
         pids=() names=()
         start() { ( set -e; "${@:2}" ) > "$LOGS/$1.log" 2>&1 & pids+=("$!"); names+=("$1"); }
