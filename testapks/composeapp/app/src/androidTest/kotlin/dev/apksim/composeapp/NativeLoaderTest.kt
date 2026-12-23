@@ -550,6 +550,10 @@ class NativeLoaderTest {
   // Realm sets room aside for its file (issue 1179); as an import nothing implemented, it threw as the database opened.
   @Test fun roomIsSetAsideForAFile() = assertEquals("ok", libc("room"))
 
+  // readdir64 was a missing import in a Flutter app's Realm, and readdir_r, scandir and alphasort the host's, whose
+  // dirent is another: every way to read a folder gives Android's, and each name with 64 is the one without.
+  @Test fun aFolderIsReadEveryWayAndByItsNamesWith64() = assertEquals("ok", libc("folders"))
+
   // The same numbers, structs and types as bionic's where the host's differ: error numbers, long double, rounding
   // modes, regex_t, passwd, pathconf, sendfile, getnameinfo, the __sF streams (hostfixture.c).
   @Test fun numbersAndLongDoublesAreAndroids() = assertEquals("ok", libc("numbers"))

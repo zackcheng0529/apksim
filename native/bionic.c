@@ -1295,14 +1295,76 @@ static int s_ioctl(int fd, int request, void *arg) {
 
 typedef struct { uint64_t d_ino; int64_t d_off; unsigned short d_reclen; unsigned char d_type; char d_name[256]; } ADirent;
 static __thread ADirent t_dirent;
+static void a_dirent(ADirent *a, const struct dirent *e) {
+  a->d_ino = e->d_ino;
+  a->d_off = e->d_seekoff;
+  a->d_type = e->d_type;
+  a->d_reclen = sizeof *a;
+  strlcpy(a->d_name, e->d_name, sizeof a->d_name);
+}
 static ADirent *s_readdir(DIR *d) {
   struct dirent *e = readdir(d);
   if (!e) return NULL;
-  t_dirent.d_ino = e->d_ino;
-  t_dirent.d_type = e->d_type;
-  t_dirent.d_reclen = sizeof t_dirent;
-  strlcpy(t_dirent.d_name, e->d_name, sizeof t_dirent.d_name);
+  a_dirent(&t_dirent, e);
   return &t_dirent;
+}
+// The rest of what reads a folder gives the same dirent, and on a 64-bit device each name with 64 is the one without
+// (a Flutter app's Realm lists its folder with readdir64, which was a missing import). An error is the answer, not errno.
+static int s_readdir_r(DIR *d, ADirent *entry, ADirent **result) {
+  int saved = errno;
+  errno = 0;
+  struct dirent *e = readdir(d);
+  int failed = e ? 0 : errno;
+  errno = saved;
+  *result = e ? entry : NULL;
+  if (e) a_dirent(entry, e);
+  return failed ? bionic_errno_to_android(failed) : 0;
+}
+static int s_alphasort(const ADirent **a, const ADirent **b) { return strcmp((*a)->d_name, (*b)->d_name); }  // bionic's strcoll is strcmp
+typedef int (*AScanFilter)(const ADirent *);
+typedef int (*AScanOrder)(const ADirent **, const ADirent **);
+static int scan_dir(DIR *d, ADirent ***list, AScanFilter filter, AScanOrder order) {
+  if (!d) { bionic_set_errno(errno); return -1; }
+  ADirent **found = NULL, one;
+  size_t count = 0, room = 0;
+  int failed = 0;
+  for (struct dirent *e; !failed && (e = readdir(d));) {
+    a_dirent(&one, e);
+    if (filter && !filter(&one)) continue;
+    if (count == room) {
+      ADirent **more = realloc(found, (room = room ? room * 2 : 32) * sizeof *found);
+      if (!more) { failed = ENOMEM; break; }
+      found = more;
+    }
+    if (!(found[count] = malloc(sizeof one))) { failed = ENOMEM; break; }
+    *found[count++] = one;
+  }
+  closedir(d);
+  if (failed) {
+    while (count) free(found[--count]);
+    free(found);
+    bionic_set_errno(failed);
+    return -1;
+  }
+  if (order && count) qsort(found, count, sizeof *found, (int (*)(const void *, const void *))order);
+  if (list) *list = found;
+  else {
+    while (count) free(found[--count]);
+    free(found);
+    return 0;
+  }
+  return (int)count;
+}
+static int s_scandir(const char *path, ADirent ***list, AScanFilter filter, AScanOrder order) {
+  return scan_dir(opendir(path), list, filter, order);
+}
+static int s_scandirat(int at, const char *path, ADirent ***list, AScanFilter filter, AScanOrder order) {
+  if (at == -100) return s_scandir(path, list, filter, order);  // Android's AT_FDCWD
+  int fd = openat(at, path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (fd < 0) { bionic_set_errno(errno); return -1; }
+  DIR *d = fdopendir(fd);
+  if (!d) { int e = errno; close(fd); errno = e; }
+  return scan_dir(d, list, filter, order);
 }
 
 static FILE *a_stdin, *a_stdout, *a_stderr;
@@ -1912,7 +1974,9 @@ static const Entry table[] = {
     E("pthread_atfork", s_atfork), E("__register_atfork", s_atfork), E("gettid", s_gettid),
     E("stat", s_stat), E("lstat", s_lstat), E("fstat", s_fstat), E("fstatat", s_fstatat), E("fstatat64", s_fstatat), E("stat64", s_stat), E("lstat64", s_lstat), E("fstat64", s_fstat),
     E("access", s_access), E("open", s_open), E("__open_2", s_open_2), E("open64", s_open), E("openat", s_openat), E("openat64", s_openat), E("__openat_2", s_openat_2), E("lseek64", s_lseek64), E("lseek", s_lseek64), E("mkostemp", s_mkostemp), E("mkostemp64", s_mkostemp), E("mkostemps", s_mkostemps), E("mkostemps64", s_mkostemps), E("malloc_usable_size", s_malloc_usable_size), E("fcntl", s_fcntl), E("ioctl", s_ioctl),
-    E("readdir", s_readdir), E("fwrite", s_fwrite), E("__fwrite_chk", s_fwrite_chk), E("fputs", s_fputs), E("fputc", s_fputc), E("fflush", s_fflush),
+    E("readdir", s_readdir), E("readdir64", s_readdir), E("readdir_r", s_readdir_r), E("readdir64_r", s_readdir_r),
+    E("scandir", s_scandir), E("scandir64", s_scandir), E("scandirat", s_scandirat), E("scandirat64", s_scandirat), E("alphasort", s_alphasort), E("alphasort64", s_alphasort),
+    E("fwrite", s_fwrite), E("__fwrite_chk", s_fwrite_chk), E("fputs", s_fputs), E("fputc", s_fputc), E("fflush", s_fflush),
     E("mmap", s_mmap), E("mmap64", s_mmap), E("mprotect", s_mprotect), E("mremap", s_mremap), E("madvise", s_madvise), E("mincore", s_mincore), E("sysconf", s_sysconf), E("getauxval", s_getauxval),
     E("clock_gettime", s_clock_gettime), E("clock_getres", s_clock_getres), E("syscall", s_syscall), E("prctl", s_prctl),
     E("__memcpy_chk", s_memcpy_chk), E("__memmove_chk", s_memmove_chk), E("__memset_chk", s_memset_chk), E("__strlen_chk", s_strlen_chk),

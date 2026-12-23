@@ -303,6 +303,114 @@ static const char *check_files(const char *dir) {
   return "ok";
 }
 
+// A folder read every way there is, and the names with 64 (a Flutter app's Realm lists its folder with readdir64, which
+// nothing implemented): on a 64-bit device each is the function without, with the same dirent.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"  // readdir_r, which old code still calls
+static int only_fruit(const struct dirent *e) { return e->d_name[0] != '.' && strcmp(e->d_name, "skipped"); }
+static int only_fruit64(const struct dirent64 *e) { return only_fruit((const struct dirent *)e); }
+static const char *check_folders(const char *dir) {
+  static const char *const fruit[] = {"apple", "banana", "cherry"};
+  char d[512], f[600];
+  snprintf(d, sizeof d, "%s/libcfixture.folders", dir);
+  mkdir(d, 0700);
+  for (int i = 2; i >= 0; i--) {
+    snprintf(f, sizeof f, "%s/%s", d, fruit[i]);
+    int fd = creat64(f, 0600);
+    if (fd < 0) FAIL("creat64(%s): errno %d", f, errno);
+    close(fd);
+  }
+  snprintf(f, sizeof f, "%s/skipped", d);
+  close(creat(f, 0600));
+  if (sizeof(struct dirent) != 280 || sizeof(struct dirent64) != 280) FAIL("a dirent of %zu bytes", sizeof(struct dirent));
+
+  DIR *o = opendir(d);
+  if (!o) FAIL("opendir(%s): errno %d", d, errno);
+  int seen = 0, files = 0;
+  for (struct dirent64 *e; (e = readdir64(o));) {
+    for (int i = 0; i < 3; i++) {
+      if (!strcmp(e->d_name, fruit[i])) seen |= 1 << i, files += e->d_type == DT_REG && e->d_reclen >= 24 && e->d_ino != 0;
+    }
+  }
+  if (seen != 7 || files != 3) FAIL("readdir64 saw %d, %d of them files with a size and a number", seen, files);
+  rewinddir(o);
+  struct { struct dirent e; char guard[16]; } one;
+  struct { struct dirent64 e; char guard[16]; } one64;
+  memset(one.guard, 0x5a, sizeof one.guard), memset(one64.guard, 0x5a, sizeof one64.guard);
+  struct dirent *r;
+  struct dirent64 *r64;
+  int count = 0, rc;
+  seen = 0;
+  while (!(rc = count % 2 ? readdir_r(o, &one.e, &r) : readdir64_r(o, &one64.e, &r64)) && (count % 2 ? (void *)r : (void *)r64)) {
+    const char *name = count % 2 ? r->d_name : r64->d_name;
+    if (count % 2 ? r != &one.e : r64 != &one64.e) FAIL("readdir_r answered with another dirent than the caller's");
+    for (int i = 0; i < 3; i++) seen |= !strcmp(name, fruit[i]) << i;
+    count++;
+  }
+  if (rc || seen != 7 || count != 6) FAIL("readdir_r and readdir64_r: %d, saw %d in %d entries", rc, seen, count);
+  for (int i = 0; i < 16; i++) {
+    if (one.guard[i] != 0x5a || one64.guard[i] != 0x5a) FAIL("readdir_r wrote past the dirent");
+  }
+  closedir(o);
+
+  struct dirent **list = NULL;
+  int n = scandir(d, &list, only_fruit, alphasort);
+  if (n != 3) FAIL("scandir: %d entries, errno %d", n, errno);
+  for (int i = 0; i < 3; i++) {
+    if (strcmp(list[i]->d_name, fruit[i]) || list[i]->d_type != DT_REG) FAIL("scandir with alphasort: entry %d is %s", i, list[i]->d_name);
+    free(list[i]);
+  }
+  free(list);
+  struct dirent64 **list64 = NULL;
+  if ((n = scandir64(d, &list64, only_fruit64, alphasort64)) != 3 || strcmp(list64[2]->d_name, "cherry")) FAIL("scandir64: %d entries", n);
+  for (int i = 0; i < n; i++) free(list64[i]);
+  free(list64);
+  if ((n = scandir(d, &list, NULL, NULL)) != 6) FAIL("scandir of everything: %d entries", n);  // ".", ".." and four files
+  for (int i = 0; i < n; i++) free(list[i]);
+  free(list);
+  int at = open(dir, O_RDONLY | O_DIRECTORY);
+  if ((n = scandirat(at, "libcfixture.folders", &list, only_fruit, alphasort)) != 3 || strcmp(list[0]->d_name, "apple")) FAIL("scandirat: %d entries, errno %d", n, errno);
+  for (int i = 0; i < n; i++) free(list[i]);
+  free(list);
+  if ((n = scandirat64(at, "libcfixture.folders", &list64, only_fruit64, alphasort64)) != 3) FAIL("scandirat64: %d entries", n);
+  for (int i = 0; i < n; i++) free(list64[i]);
+  free(list64);
+  close(at);
+  errno = 0;
+  snprintf(f, sizeof f, "%s/none", d);
+  if (scandir(f, &list, NULL, NULL) != -1 || errno != ENOENT) FAIL("scandir of no folder: errno %d", errno);
+
+  // The files' own names with 64.
+  snprintf(f, sizeof f, "%s/apple", d);
+  FILE *w = fopen64(f, "w+");
+  if (!w) FAIL("fopen64(%s): errno %d", f, errno);
+  fpos64_t at64;
+  if (fputs("apksim", w) < 0 || fgetpos64(w, &at64) || fputs(" more", w) < 0 || fsetpos64(w, &at64) || ftello64(w) != 6) FAIL("fgetpos64 and fsetpos64");
+  fclose(w);
+  int fd = open64(f, O_RDWR);
+  char a[4] = "", b[4] = "";
+  struct iovec two[2] = {{a, 3}, {b, 3}};
+  if (preadv64(fd, two, 2, 0) != 6 || memcmp(a, "apk", 3) || memcmp(b, "sim", 3)) FAIL("preadv64 read %.3s%.3s", a, b);
+  struct iovec back[2] = {{"SIM", 3}, {"APK", 3}};
+  if (pwritev64(fd, back, 2, 0) != 6 || pread64(fd, a, 3, 3) != 3 || memcmp(a, "APK", 3)) FAIL("pwritev64");
+  if (lockf64(fd, F_TLOCK, 0) || lockf64(fd, F_ULOCK, 0)) FAIL("lockf64: errno %d", errno);
+  close(fd);
+  snprintf(f, sizeof f, "%s/tmpXXXXXX", d);
+  if ((fd = mkstemp64(f)) < 0 || write(fd, "x", 1) != 1) FAIL("mkstemp64: errno %d", errno);
+  close(fd), unlink(f);
+  snprintf(f, sizeof f, "%s/tmpXXXXXX.txt", d);
+  if ((fd = mkstemps64(f, 4)) < 0 || strcmp(f + strlen(f) - 4, ".txt")) FAIL("mkstemps64: errno %d", errno);
+  close(fd), unlink(f);
+  if (!(w = tmpfile64())) FAIL("tmpfile64: errno %d", errno);
+  if (fputs("apksim", w) < 0 || fseeko64(w, 0, SEEK_SET) || fgetc(w) != 'a') FAIL("tmpfile64 kept nothing");
+  fclose(w);
+  for (int i = 0; i < 3; i++) snprintf(f, sizeof f, "%s/%s", d, fruit[i]), unlink(f);
+  snprintf(f, sizeof f, "%s/skipped", d), unlink(f);
+  if (rmdir(d)) FAIL("rmdir(%s): errno %d", d, errno);
+  return "ok";
+}
+#pragma clang diagnostic pop
+
 // Another thread's record past the room being set aside, which must still be there after: fallocate never shortens a file.
 static struct { int fd; atomic_int go, done; } room_race;
 static void *room_writer(void *rounds) {
@@ -841,6 +949,7 @@ JNIEXPORT jstring JNICALL Java_dev_apksim_composeapp_LoaderFixture_checkLibc(JNI
                   : !strcmp(name, "piFutexOwner") ? check_pi_futex_owner()
                   : !strcmp(name, "piFutexContended") ? check_pi_futex_contended()
                   : !strcmp(name, "room")         ? check_room(dir)
+                  : !strcmp(name, "folders")      ? check_folders(dir)
                                                   : "no such check";
   (*env)->ReleaseStringUTFChars(env, jname, name);
   (*env)->ReleaseStringUTFChars(env, jdir, dir);

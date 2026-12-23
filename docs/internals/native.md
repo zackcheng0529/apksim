@@ -610,6 +610,10 @@ realm-java 10.19.0 (issue 1179) opens a database, writes, reads, watches for cha
 - `posix_fallocate` had no implementation on the Mac. It, `posix_fallocate64`, `fallocate` and `fallocate64` (`bionic_sys.c` `set_aside`, and system call 47) set room aside past the end of what the file has with macOS's
   F_PREALLOCATE, then lengthen the file (not with `FALLOC_FL_KEEP_SIZE`) by a 0 at its new end, and answer as Linux's `vfs_fallocate` does (EBADF, EINVAL, ESPIPE, ENODEV, EFBIG, ENOSPC). `ftruncate` for that cut off what another thread wrote past the end meanwhile. Not done: filling holes inside a file, and the modes that
   punch or move (EOPNOTSUPP). In the Linux image they are glibc's. `libcfixture.c` `room` / `NativeLoaderTest.roomIsSetAsideForAFile`.
+- Reading a folder (Mac only; Linux has glibc's): `readdir64` was a missing import (a Flutter app's Realm lists its folder with it), and `readdir_r`, `scandir` and
+  `alphasort` were refused as the host's, whose dirent is 1048 bytes against Android's 280. `readdir_r`, `scandir`, `scandirat` and `alphasort` (`bionic.c` `s_readdir_r`, `scan_dir`) give
+  `readdir`'s dirent, and each name with 64 is the function without, as on a 64-bit device: those and `fopen64`, `fgetpos64`, `fsetpos64`, `creat64`, `lockf64`, `mkstemp64`, `mkstemps64`,
+  `tmpfile64`, `preadv64`, `pwritev64` and `funopen64`, which were missing too. Not done: zlib's (`gzopen64`, `gzseek64`, ...), `pselect64` and `sigsuspend64` (the functions without are `host-differs`). `libcfixture.c` `folders` / `NativeLoaderTest.aFolderIsReadEveryWayAndByItsNamesWith64`.
 
 ## Native EGL
 `native/nativegl.c` and `NativeWindows` (Apple Silicon Macs): `libEGL.so`, `libGLESv2.so` and `libandroid.so`'s `ANativeWindow_*` for an APK's own

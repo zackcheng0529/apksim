@@ -666,8 +666,8 @@ adler32_combine64	z	missing	host-same	arm64: not in the NDK's headers; x86_64: n
 adler32_z	z	host-same	host-same
 alarm	c	host-differs	host-differs		the timer's signal would end the process: the app's handler is never installed
 aligned_alloc	c	host-same	host-same
-alphasort	c	host-differs	host-same	mac: dirent is 280 bytes against 1048	Mac: dirent is another struct (readdir is a shim)
-alphasort64	c	missing	host-same
+alphasort	c	shim	host-same	mac: dirent is 280 bytes against 1048
+alphasort64	c	shim	host-same
 android_crash_detail_register	c	missing	missing
 android_crash_detail_replace_data	c	missing	missing
 android_crash_detail_replace_name	c	missing	missing
@@ -850,7 +850,7 @@ creal	m	host-same	host-same
 crealf	m	host-same	host-same
 creall	m	host-differs	host-same/host-differs	mac: long double is 16 bytes, IEEE quad, against 8; x86_64: __float128 (__float128 complex) against long double (long double complex) noexcept	Mac: Android's long double is IEEE quad; macOS's is a double; x86_64 Linux: Android's long double is IEEE quad; glibc's is the x87's
 creat	c	host-same	host-same	mac: int (char const*, unsigned int) against int (char const*, unsigned short), O_APPEND 1024/8, O_ASYNC 8192/64, O_CLOEXEC 524288/16777216, O_CREAT 64/512 and 9 more	Mac: mode_t is 16 bits here; the permission bits are the same
-creat64	c	missing	host-same
+creat64	c	shim	host-same
 csin	m	host-same	host-same
 csinf	m	host-same	host-same
 csinh	m	host-same	host-same
@@ -1085,7 +1085,7 @@ fgetc	c	shim	shim
 fgetc_unlocked	c	missing	host-same
 fgetln	c	shim	missing
 fgetpos	c	shim	host-differs	arm64: int (__sFILE*, long*) against int (_IO_FILE*, _G_fpos_t*); x86_64: int (__sFILE*, long*) against int (_IO_FILE*, _G_fpos_t*)	Linux: fpos_t is 16 bytes in glibc, 8 there: past the end of the app's
-fgetpos64	c	missing	host-differs	arm64: int (__sFILE*, long*) against int (_IO_FILE*, _G_fpos64_t*); x86_64: int (__sFILE*, long*) against int (_IO_FILE*, _G_fpos64_t*)	fpos_t is 16 bytes in glibc, 8 there: past the end of the app's
+fgetpos64	c	shim	host-differs	arm64: int (__sFILE*, long*) against int (_IO_FILE*, _G_fpos64_t*); x86_64: int (__sFILE*, long*) against int (_IO_FILE*, _G_fpos64_t*)	fpos_t is 16 bytes in glibc, 8 there: past the end of the app's
 fgets	c	shim	shim
 fgets_unlocked	c	missing	host-same
 fgetwc	c	shim	shim
@@ -1116,7 +1116,7 @@ fmodf	m	host-same	host-same
 fmodl	m	host-differs	host-same/host-differs	mac: long double is 16 bytes, IEEE quad, against 8; x86_64: __float128 (__float128, __float128) against long double (long double, long double) noexcept	Mac: Android's long double is IEEE quad; macOS's is a double; x86_64 Linux: Android's long double is IEEE quad; glibc's is the x87's
 fnmatch	c	host-same	shim
 fopen	c	shim	host-same
-fopen64	c	missing	host-same
+fopen64	c	shim	host-same
 fork	c	host-same	host-same
 forkpty	c	host-differs	host-differs	mac: not in the host's headers; arm64: termios is 36 bytes against 60; x86_64: termios is 36 bytes against 60	Mac: termios and its constants differ; Linux: termios is 60 bytes in glibc, 36 there
 fpathconf	c	shim	shim
@@ -1145,7 +1145,7 @@ fseek	c	shim	shim
 fseeko	c	shim	shim
 fseeko64	c	shim	shim
 fsetpos	c	shim	host-differs	arm64: int (__sFILE*, long const*) against int (_IO_FILE*, _G_fpos_t const*); x86_64: int (__sFILE*, long const*) against int (_IO_FILE*, _G_fpos_t const*)	Linux: fpos_t is 16 bytes in glibc, 8 there: past the end of the app's
-fsetpos64	c	missing	host-differs	arm64: int (__sFILE*, long const*) against int (_IO_FILE*, _G_fpos64_t const*); x86_64: int (__sFILE*, long const*) against int (_IO_FILE*, _G_fpos64_t const*)	fpos_t is 16 bytes in glibc, 8 there: past the end of the app's
+fsetpos64	c	shim	host-differs	arm64: int (__sFILE*, long const*) against int (_IO_FILE*, _G_fpos64_t const*); x86_64: int (__sFILE*, long const*) against int (_IO_FILE*, _G_fpos64_t const*)	fpos_t is 16 bytes in glibc, 8 there: past the end of the app's
 fsetxattr	c	shim	host-same	mac: int (int, char const*, void const*, unsigned long, int) against int (int, char const*, void const*, unsigned long, unsigned int, int), XATTR_CREATE 1/2, XATTR_REPLACE 2/4	Mac: macOS has more arguments (a position, options)
 fstat	c	shim	host-same	arm64: stat.__unused4 (4 bytes at 120 against __glibc_reserved, 8 at 120)	arm64 Linux: the kernel's struct (statvfs: the fields both have); only reserved fields differ
 fstat64	c	shim	host-same	arm64: stat64.__unused4 (4 bytes at 120 against __glibc_reserved, 8 at 120)	arm64 Linux: the kernel's struct (statvfs: the fields both have); only reserved fields differ
@@ -1172,7 +1172,7 @@ ftw	c	shim	shim
 ftw64	c	shim	shim
 funlockfile	c	shim	shim
 funopen	c	host-same	missing
-funopen64	c	missing	missing
+funopen64	c	shim	missing
 futimens	c	shim	host-same
 futimes	c	host-same	host-same	mac: timeval.tv_usec (8 bytes at 8 against tv_usec, 4 at 8)	Mac: tv_usec is 4 bytes here: the low half of the 8 there, which are only read
 futimesat	c	missing	host-same
@@ -2127,7 +2127,7 @@ localtime	c	host-same	host-same
 localtime_r	c	host-same	host-same
 localtime_rz	c	missing	missing
 lockf	c	host-same	host-same
-lockf64	c	missing	host-same
+lockf64	c	shim	host-same
 log	m	host-same	host-same
 log10	m	host-same	host-same
 log10f	m	host-same	host-same
@@ -2202,9 +2202,9 @@ mkostemp64	c	shim	host-same
 mkostemps	c	shim	host-same
 mkostemps64	c	shim	host-same
 mkstemp	c	host-same	host-same
-mkstemp64	c	missing	host-same
+mkstemp64	c	shim	host-same
 mkstemps	c	host-same	host-same
-mkstemps64	c	missing	host-same
+mkstemps64	c	shim	host-same
 mktemp	c	host-same	host-same
 mktime	c	host-same	host-same
 mktime_z	c	missing	missing
@@ -2349,7 +2349,7 @@ pread	c	host-same	host-same
 pread64	c	shim	host-same
 preadv	c	host-same	host-same
 preadv2	c	missing	host-same
-preadv64	c	missing	host-same
+preadv64	c	shim	host-same
 preadv64v2	c	missing	host-same
 printf	c	shim	host-same
 prlimit	c	shim	host-same	arm64: int (int, int, rlimit const*, rlimit*) against int (int, __rlimit_resource, rlimit const*, rlimit*) noexcept; x86_64: int (int, int, rlimit const*, rlimit*) against int (int, __rlimit_resource, rlimit const*, rlimit*) noexcept	an int for an enum or a long, the same numbers
@@ -2481,7 +2481,7 @@ pwrite	c	host-same	host-same
 pwrite64	c	shim	host-same
 pwritev	c	host-same	host-same
 pwritev2	c	missing	host-same
-pwritev64	c	missing	host-same
+pwritev64	c	shim	host-same
 pwritev64v2	c	missing	host-same
 qsort	c	host-same	host-same
 quick_exit	c	host-same	host-same
@@ -2493,9 +2493,9 @@ random	c	host-same	host-same
 read	c	shim	host-same
 readahead	c	missing	host-same
 readdir	c	shim	host-same
-readdir64	c	missing	host-same
-readdir64_r	c	missing	host-same
-readdir_r	c	host-differs	host-same	mac: dirent is 280 bytes against 1048	Mac: dirent is another struct (readdir is a shim)
+readdir64	c	shim	host-same
+readdir64_r	c	shim	host-same
+readdir_r	c	shim	host-same	mac: dirent is 280 bytes against 1048
 readlink	c	host-same	host-same	mac: AT_EACCESS 512/16, AT_FDCWD -100/-2, AT_REMOVEDIR 512/128, AT_SYMLINK_FOLLOW 1024/64 and 3 more	Mac: takes none of the AT_* constants
 readlinkat	c	shim	host-same
 readv	c	host-same	host-same
@@ -2545,10 +2545,10 @@ scalblnl	m	host-differs	host-same/host-differs	mac: long double is 16 bytes, IEE
 scalbn	m	host-same	host-same
 scalbnf	m	host-same	host-same
 scalbnl	m	host-differs	host-same/host-differs	mac: long double is 16 bytes, IEEE quad, against 8; x86_64: __float128 (__float128, int) against long double (long double, int) noexcept	Mac: Android's long double is IEEE quad; macOS's is a double; x86_64 Linux: Android's long double is IEEE quad; glibc's is the x87's
-scandir	c	host-differs	host-same	mac: dirent is 280 bytes against 1048	Mac: dirent is another struct (readdir is a shim)
-scandir64	c	missing	host-same
-scandirat	c	missing	host-same
-scandirat64	c	missing	host-same
+scandir	c	shim	host-same	mac: dirent is 280 bytes against 1048
+scandir64	c	shim	host-same
+scandirat	c	shim	host-same
+scandirat64	c	shim	host-same
 scanf	c	shim	shim
 sched_get_priority_max	c	shim	host-same
 sched_get_priority_min	c	shim	host-same
@@ -2834,7 +2834,7 @@ timespec_get	c	host-same	host-same	mac: CLOCK_MONOTONIC 1/6, CLOCK_PROCESS_CPUTI
 timespec_getres	c	missing	host-same
 timezone	c	host-same	host-same
 tmpfile	c	host-same	host-same
-tmpfile64	c	missing	host-same
+tmpfile64	c	shim	host-same
 tmpnam	c	host-same	host-same
 toascii	c	host-same	host-same
 tolower	c	shim	shim
