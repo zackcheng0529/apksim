@@ -75,6 +75,22 @@ public final class SimAudio {
     }
   }
 
+  /** A sound file read as PCM for MediaPlayer ({@link MediaSound}): where there is output, a Mac. */
+  static boolean filesAvailable() {
+    return available();
+  }
+
+  /** A file's sound as 16-bit interleaved PCM at its own rate, mono or stereo; 0 when AudioToolbox cannot read it. */
+  static native long nativeFileOpen(String path);
+  static native int nativeFileRate(long file);
+  static native int nativeFileChannels(long file);
+  /** Its length in frames, -1 when the file does not say. */
+  static native long nativeFileFrames(long file);
+  /** Up to {@code frames} frames into a direct buffer: the frames read, 0 at the end, -1 for an error. */
+  static native int nativeFileRead(long file, ByteBuffer pcm, int frames);
+  static native boolean nativeFileSeek(long file, long frame);
+  static native void nativeFileClose(long file);
+
   private static native boolean nativeOpusAvailable();
 
   private static native boolean nativeEncoderAvailable();

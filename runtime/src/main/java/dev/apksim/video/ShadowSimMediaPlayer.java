@@ -42,6 +42,13 @@ public class ShadowSimMediaPlayer extends ShadowMediaPlayer {
   private static final boolean TEST_RUN = System.getProperty("apksim.instrument") != null;
 
   private int width, height;
+  /** What the sound is read from once playback starts ({@link MediaSound}); null: silent. */
+  private volatile Input soundSource;
+  private MediaSound sound;
+  private android.media.AudioAttributes attributes;
+  private android.media.PlaybackParams params;
+  private float leftVolume = 1, rightVolume = 1;
+  private boolean loops;
   private volatile Input remote;
   private Thread download;
   private MediaInfo preparedInfo;
@@ -69,6 +76,7 @@ public class ShadowSimMediaPlayer extends ShadowMediaPlayer {
 
   /** A movie's picture size, for getVideoWidth/Height once prepared; none for a sound or a source not read here. */
   private void size(Input input) {
+    soundSource = input;
     width = height = 0;
     try (MediaInput in = input.open()) {
       dimensions(in);
@@ -267,8 +275,140 @@ public class ShadowSimMediaPlayer extends ShadowMediaPlayer {
     download = null;
   }
 
-  @Implementation @Override protected void _reset() { cancelDownload(); super._reset(); }
-  @Implementation @Override protected void _release() { cancelDownload(); super._release(); }
+  @Implementation @Override protected void _reset() { cancelDownload(); silence(); soundSource = null; params = null; super._reset(); }
+  @Implementation @Override protected void _release() { cancelDownload(); silence(); soundSource = null; super._release(); }
+
+  // ---- Sound (a running instance on a Mac): MediaSound follows the states Robolectric keeps.
+
+  /** A descriptor's sound is read later, by its path as it is now: the app may close the descriptor meanwhile. */
+  private void soundOf(FileDescriptor fd, long offset, long length) {
+    try {
+      String path = dev.apksim.Descriptors.path(fd);
+      soundSource = () -> MediaInput.region(path, offset, length);
+    } catch (IOException | RuntimeException e) {
+      soundSource = null;  // a file with no path: silent
+    }
+  }
+
+  private void silence() {
+    if (sound != null) sound.release();
+    sound = null;
+  }
+
+  @Implementation
+  @Override
+  protected void start() {
+    boolean ended = getState() == State.PLAYBACK_COMPLETED;
+    super.start();
+    if (TEST_RUN || getState() != State.STARTED) return;
+    Input source = soundSource;
+    if (sound == null && source != null) {
+      sound = MediaSound.of(source::open, attributes);
+      if (sound != null) {
+        sound.setVolume(leftVolume, rightVolume);
+        sound.setLooping(loops);
+        int at = getCurrentPositionRaw();
+        if (at > 0 && !ended) sound.seekTo(at);
+      }
+    }
+    if (sound != null) {
+      if (ended) sound.seekTo(0);
+      sound.start();
+    }
+  }
+
+  @Implementation
+  @Override
+  protected void _pause() {
+    super._pause();
+    if (sound != null) sound.pause();
+  }
+
+  @Implementation
+  @Override
+  protected void _stop() {
+    super._stop();
+    silence();  // prepared again before it plays again
+  }
+
+  @Implementation
+  @Override
+  protected void seekTo(long msec, int mode) {
+    super.seekTo(msec, mode);
+    if (sound != null) sound.seekTo(msec);
+  }
+
+  @Implementation
+  @Override
+  protected void seekTo(int msec) {
+    super.seekTo(msec);
+    if (sound != null) sound.seekTo(msec);
+  }
+
+  @Implementation
+  @Override
+  protected void setVolume(float left, float right) {
+    super.setVolume(left, right);
+    leftVolume = left;
+    rightVolume = right;
+    if (sound != null) sound.setVolume(left, right);
+  }
+
+  @Implementation
+  @Override
+  protected void setLooping(boolean looping) {
+    super.setLooping(looping);
+    loops = looping;
+    if (sound != null) sound.setLooping(looping);
+  }
+
+  @Implementation
+  @Override
+  protected void setAudioAttributes(android.media.AudioAttributes a) {
+    super.setAudioAttributes(a);
+    attributes = a;
+  }
+
+  /**
+   * Robolectric has neither, so the framework's own answered null, and a caller that sets a speed on what it is given
+   * (Flutter's audioplayers, before every start) threw a NullPointerException: no sound, and an error to the app.
+   * As on a device, a speed other than 0 starts a player that is prepared or paused, and 0 pauses one that plays. The
+   * speed itself is kept and not applied: positions and the sound run at 1.
+   */
+  @Implementation
+  protected android.media.PlaybackParams getPlaybackParams() {
+    if (params == null) params = new android.media.PlaybackParams().allowDefaults();
+    android.media.PlaybackParams copy = new android.media.PlaybackParams().allowDefaults();
+    try {
+      copy.setSpeed(params.getSpeed());
+    } catch (IllegalStateException unset) {
+      copy.setSpeed(1f);
+    }
+    try {
+      copy.setPitch(params.getPitch());
+    } catch (IllegalStateException unset) {
+      copy.setPitch(1f);
+    }
+    return copy;
+  }
+
+  @Implementation
+  protected void setPlaybackParams(android.media.PlaybackParams p) {
+    if (p == null) throw new IllegalArgumentException("params is null");
+    params = p;
+    float speed;
+    try {
+      speed = p.getSpeed();
+    } catch (IllegalStateException unset) {
+      return;
+    }
+    State state = getState();
+    if (speed != 0f && (state == State.PREPARED || state == State.PAUSED || state == State.PLAYBACK_COMPLETED)) {
+      ReflectionHelpers.<MediaPlayer>getField(this, "player").start();
+    } else if (speed == 0f && state == State.STARTED) {
+      ReflectionHelpers.<MediaPlayer>getField(this, "player").pause();
+    }
+  }
 
   @Implementation
   @Override
@@ -316,6 +456,7 @@ public class ShadowSimMediaPlayer extends ShadowMediaPlayer {
     known(DataSource.toDataSource(fd, offset, length), () -> fdDuration(fd, offset, length));
     super.setDataSource(fd, offset, length);
     size(() -> MediaInput.descriptor(fd, offset, length));
+    soundOf(fd, offset, length);
   }
 
   @Implementation
@@ -324,6 +465,7 @@ public class ShadowSimMediaPlayer extends ShadowMediaPlayer {
     known(DataSource.toDataSource(afd), () -> fdDuration(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength()));
     super.setDataSource(afd);
     size(() -> MediaInput.descriptor(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength()));
+    soundOf(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength());
   }
 
   // The app's own reader is not called: it may block on a network or decrypt as it goes. A placeholder length.

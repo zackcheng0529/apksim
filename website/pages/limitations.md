@@ -67,8 +67,9 @@ camera API, EGL recording, and recording limits and file rollover are unsupporte
 The extractor and retriever download the file during `setDataSource`, so call it off the UI thread.
 MediaPlayer downloads during preparation. Use `prepareAsync()` on the UI thread. The limit is 256 MiB.
 Redirects with caller-supplied headers or cookies are unsupported. The same format limits as local files
-apply. Framework MediaPlayer reports size, duration and playback position without playing sound or
-drawing frames. `MediaSync` supports normal speed and pause with an AudioTrack and timestamped video.
+apply. Framework MediaPlayer reports size, duration and playback position, and on a Mac plays the sound of a local
+file or asset that macOS can read (MP3, AAC, M4A, WAV, FLAC), which is how Flutter's `audioplayers` plays.
+It draws no frames, and a source over HTTP, a `MediaDataSource` and SoundPool stay silent. `MediaSync` supports normal speed and pause with an AudioTrack and timestamped video.
 
 ## WebView pages
 

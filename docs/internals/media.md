@@ -129,7 +129,7 @@ reach PhoneWindow's default handling, which hands them to MediaSessionManager: `
 adjustSuggestedStreamVolume on the activity's volume control stream (STREAM_MUSIC when it set none), as a device's
 media session service does for a phone playing media. Not done: volumes start at max on every launch (a device keeps them), the default stream is always
 STREAM_MUSIC (a device picks by what is active), the scale is linear in the index (a device maps it through a dB curve), no
-volume panel is drawn, a remote session's VolumeProvider is not called, and MediaPlayer and SoundPool play nothing
+volume panel is drawn, a remote session's VolumeProvider is not called, and SoundPool plays nothing
 anyway. Test runs keep Robolectric's volumes and its silent keys. `scripts/audio-tap-check.py` checks it: peak level
 at 15, 5 and 0 of 15, muted and unmuted. `--jvm -Dapksim.mute=true` keeps the timing
 and plays silence; `--audio off` turns sound and the audio decoders off (`--audio mute`, `--jvm -Dapksim.mute=true` and
@@ -144,11 +144,20 @@ with dataSource" and the app died. A local file that cannot be opened throws Fil
 Sources this class registered are probed again at each call (Robolectric's keys are coarse), one registered by anyone
 else is left alone. The probe reads the app's descriptor in place, never closes it, and clears an interrupt flag for
 the read (an interrupted channel read would close the app's descriptor). A movie's `getVideoWidth`/`Height` come from
-its container once prepared, turned as it says. No sound and no picture. A `VideoView` runs its own code over it (issue
+its container once prepared, turned as it says. No picture; its sound is below. A `VideoView` runs its own code over it (issue
 898), so a video is prepared, reports its position and completes on time (`scripts/replaced-class-check.sh`).
 In test runs a local source the probe can read (a file, a content Uri of MediaStore or the app's own provider) plays the same way; one it cannot (a
 MediaDataSource, garbage) stays Robolectric's error, and `addMediaInfo`/`addException` still win; SoundPool is still
 Robolectric's. `apksim://mediaplayer?src=NAME` (`ci-smoke.sh`), `scripts/check-media-probe.sh` (CI, `MediaProbeCheck`).
+**MediaPlayer's sound** (`MediaSound`, a running instance on a Mac; December 2026): at `start` the source's bytes are copied to a scratch file on a thread of its own
+(`apksim-mediaplayer-sound`), AudioToolbox's ExtAudioFile reads it as 16-bit PCM by its content (`native/audio.m` `nativeFile*`: MP3, AAC, M4A, WAV, FLAC, CAF), and the thread writes that to an
+`AudioTrack` with the player's attributes, so the stream's volume, `audio mute`, `--audio off` and the audio tap (a tab, a recording) hold as for any track. It follows the states Robolectric keeps:
+start, pause, stop, seek, volume, looping, reset and release. A descriptor's source is remembered by its path when it is set, as the app may close the descriptor before `start`.
+`getPlaybackParams` and `setPlaybackParams` are answered too: Robolectric has neither, the framework's own returned null, and Flutter's `audioplayers` sets a speed on what it gets before every start
+(NullPointerException, `PlatformException(AndroidAudioError ...)` in Dart, and no sound even had there been any). As on a device a speed other than 0 starts a prepared or paused player.
+Checked with `scripts/mediaplayer-sound-check.py PORT` on the test app (Mac, by hand: an MP3 and an M4A of 1 s are each heard for 1.00 s through `audiowatch`, and nothing after the screen closes), and a
+Flutter app's chimes through `audioplayers` (an MP3 and a WAV asset). Not done: Linux (no output there; the player stays silent), a source over HTTP (it would be fetched a second time), a `MediaDataSource`,
+a source over 96 MB, the speed and pitch of `setPlaybackParams` (kept, not applied), SoundPool (still Robolectric's, silent), and the sound's clock is the Mac's while the player's position is the app's.
 The framework's own reading and writing of movies: `MediaExtractor` (`ShadowSimMediaExtractor`), `MediaMuxer`
 (`ShadowSimMediaMuxer`) and `MediaMetadataRetriever` (`ShadowSimMediaMetadataRetriever`), in test runs and running
 instances. Robolectric's are props: an extractor with no tracks but those a test adds, a muxer that writes the bare

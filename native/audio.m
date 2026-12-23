@@ -529,3 +529,88 @@ JNIEXPORT void JNICALL Java_dev_apksim_video_SimAudio_nativeOutRelease(JNIEnv *e
   free(o->ring);
   free(o);
 }
+
+// ---- A whole sound file as PCM, for the framework's MediaPlayer (MediaSound): whatever AudioToolbox reads (MP3, WAV, AAC,
+// M4A, FLAC, CAF), by its content, as 16-bit interleaved samples at the file's own rate, mono or stereo.
+
+typedef struct {
+  ExtAudioFileRef file;
+  int rate, channels;
+  SInt64 frames;
+} SoundFile;
+
+JNIEXPORT jlong JNICALL Java_dev_apksim_video_SimAudio_nativeFileOpen(JNIEnv *env, jclass c, jstring jpath) {
+  const char *path = (*env)->GetStringUTFChars(env, jpath, NULL);
+  if (!path) return 0;
+  CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)path, (CFIndex)strlen(path), false);
+  (*env)->ReleaseStringUTFChars(env, jpath, path);
+  if (!url) return 0;
+  ExtAudioFileRef file = NULL;
+  OSStatus err = ExtAudioFileOpenURL(url, &file);
+  CFRelease(url);
+  if (err != noErr || !file) return 0;
+  AudioStreamBasicDescription in = {0};
+  UInt32 size = sizeof in;
+  if (ExtAudioFileGetProperty(file, kExtAudioFileProperty_FileDataFormat, &size, &in) != noErr || in.mSampleRate < 1 || in.mChannelsPerFrame < 1) {
+    ExtAudioFileDispose(file);
+    return 0;
+  }
+  SoundFile *s = calloc(1, sizeof *s);
+  s->file = file;
+  s->rate = (int)in.mSampleRate;
+  s->channels = in.mChannelsPerFrame > 1 ? 2 : 1;
+  AudioStreamBasicDescription out = {0};
+  out.mSampleRate = s->rate;
+  out.mFormatID = kAudioFormatLinearPCM;
+  out.mFormatFlags = kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked;
+  out.mChannelsPerFrame = (UInt32)s->channels;
+  out.mBitsPerChannel = 16;
+  out.mFramesPerPacket = 1;
+  out.mBytesPerFrame = out.mBytesPerPacket = (UInt32)(2 * s->channels);
+  if (ExtAudioFileSetProperty(file, kExtAudioFileProperty_ClientDataFormat, sizeof out, &out) != noErr) {
+    ExtAudioFileDispose(file);
+    free(s);
+    return 0;
+  }
+  size = sizeof s->frames;
+  if (ExtAudioFileGetProperty(file, kExtAudioFileProperty_FileLengthFrames, &size, &s->frames) != noErr) s->frames = -1;
+  return (jlong)(intptr_t)s;
+}
+
+JNIEXPORT jint JNICALL Java_dev_apksim_video_SimAudio_nativeFileRate(JNIEnv *env, jclass c, jlong h) {
+  return ((SoundFile *)(intptr_t)h)->rate;
+}
+
+JNIEXPORT jint JNICALL Java_dev_apksim_video_SimAudio_nativeFileChannels(JNIEnv *env, jclass c, jlong h) {
+  return ((SoundFile *)(intptr_t)h)->channels;
+}
+
+JNIEXPORT jlong JNICALL Java_dev_apksim_video_SimAudio_nativeFileFrames(JNIEnv *env, jclass c, jlong h) {
+  return ((SoundFile *)(intptr_t)h)->frames;
+}
+
+// Up to `frames` frames into the direct buffer: the frames read, 0 at the end, -1 for an error.
+JNIEXPORT jint JNICALL Java_dev_apksim_video_SimAudio_nativeFileRead(JNIEnv *env, jclass c, jlong h, jobject buf, jint frames) {
+  SoundFile *s = (SoundFile *)(intptr_t)h;
+  void *p = (*env)->GetDirectBufferAddress(env, buf);
+  jlong room = (*env)->GetDirectBufferCapacity(env, buf);
+  if (!p || frames <= 0 || (jlong)frames * 2 * s->channels > room) return -1;
+  AudioBufferList list;
+  list.mNumberBuffers = 1;
+  list.mBuffers[0].mNumberChannels = (UInt32)s->channels;
+  list.mBuffers[0].mDataByteSize = (UInt32)(frames * 2 * s->channels);
+  list.mBuffers[0].mData = p;
+  UInt32 got = (UInt32)frames;
+  return ExtAudioFileRead(s->file, &got, &list) == noErr ? (jint)got : -1;
+}
+
+JNIEXPORT jboolean JNICALL Java_dev_apksim_video_SimAudio_nativeFileSeek(JNIEnv *env, jclass c, jlong h, jlong frame) {
+  return ExtAudioFileSeek(((SoundFile *)(intptr_t)h)->file, frame < 0 ? 0 : frame) == noErr;
+}
+
+JNIEXPORT void JNICALL Java_dev_apksim_video_SimAudio_nativeFileClose(JNIEnv *env, jclass c, jlong h) {
+  SoundFile *s = (SoundFile *)(intptr_t)h;
+  if (!s) return;
+  ExtAudioFileDispose(s->file);
+  free(s);
+}

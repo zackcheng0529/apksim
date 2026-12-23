@@ -40,6 +40,11 @@ final class MediaInput implements MediaProbe.Source, Closeable {
     return file(path, 0, -1);
   }
 
+  /** Part of a file by its path, for a reader that opens it after the app closed its descriptor (MediaPlayer's sound). */
+  static MediaInput region(String path, long start, long length) throws IOException {
+    return file(path, start, length);
+  }
+
   private static MediaInput file(String path, long start, long length) throws IOException {
     RandomAccessFile f = new RandomAccessFile(path, "r");
     return new MediaInput(f, null, null, start, range(f.length(), start, length));

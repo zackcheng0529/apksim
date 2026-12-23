@@ -2070,7 +2070,7 @@ android.media.MediaPlayer	attachAuxEffect	(I)V	shadowed-by dev.apksim.video.Shad
 android.media.MediaPlayer	getAudioSessionId	()I	shadowed-by dev.apksim.video.ShadowSimMediaPlayer	public
 android.media.MediaPlayer	getCurrentPosition	()I	shadowed-by dev.apksim.video.ShadowSimMediaPlayer	public
 android.media.MediaPlayer	getDuration	()I	shadowed-by dev.apksim.video.ShadowSimMediaPlayer	public
-android.media.MediaPlayer	getPlaybackParams	()Landroid/media/PlaybackParams;	unshadowed	public
+android.media.MediaPlayer	getPlaybackParams	()Landroid/media/PlaybackParams;	shadowed-by dev.apksim.video.ShadowSimMediaPlayer	public
 android.media.MediaPlayer	getSyncParams	()Landroid/media/SyncParams;	unshadowed	public
 android.media.MediaPlayer	getVideoHeight	()I	shadowed-by dev.apksim.video.ShadowSimMediaPlayer	public
 android.media.MediaPlayer	getVideoWidth	()I	shadowed-by dev.apksim.video.ShadowSimMediaPlayer	public
@@ -2095,7 +2095,7 @@ android.media.MediaPlayer	native_setup	(Ljava/lang/Object;Landroid/os/Parcel;I)V
 android.media.MediaPlayer	setLooping	(Z)V	shadowed-by dev.apksim.video.ShadowSimMediaPlayer	public
 android.media.MediaPlayer	setNextMediaPlayer	(Landroid/media/MediaPlayer;)V	unshadowed	public
 android.media.MediaPlayer	setParameter	(ILandroid/os/Parcel;)Z	unshadowed	internal
-android.media.MediaPlayer	setPlaybackParams	(Landroid/media/PlaybackParams;)V	unshadowed	public
+android.media.MediaPlayer	setPlaybackParams	(Landroid/media/PlaybackParams;)V	shadowed-by dev.apksim.video.ShadowSimMediaPlayer	public
 android.media.MediaPlayer	setSyncParams	(Landroid/media/SyncParams;)V	unshadowed	public
 android.media.MediaRecorder	_prepare	()V	unshadowed	internal
 android.media.MediaRecorder	_setNextOutputFile	(Ljava/io/FileDescriptor;)V	unshadowed	internal
