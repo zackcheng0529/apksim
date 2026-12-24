@@ -240,10 +240,15 @@ the app is set to: a build whose fresh install points at its production server, 
 - Offline: `network offline` and airplane mode stop the JVM's and the natives' own connects, but the proxy is reached
   over loopback, which offline never touches. So `Net.apply` keeps a file (`-Dapksim.netAllowOffline`, under the
   instance's scratch folder) there while offline; the proxy refuses everything while it exists and closes open tunnels.
-- Lifetime: the proxy's standard input is fd 9 of the launcher, inherited by the JVM; it ends when that closes.
+- Lifetime: the proxy's standard input is fd 9 of the launcher, inherited by the JVM; it ends when that closes. An
+  instance that launches itself again (the app's own restart, adb's `pm clear`) execs a new JVM in place with every
+  descriptor but this one closed (`APKSIM_KEEP_FD`, `standby.c` nativeExec): closed with the rest, the proxy ended and
+  the relaunched app was left with a proxy address nothing answered at, so every call failed ("connection refused at
+  127.0.0.1"; closed, not open, but twelve test cases of an app stopped at their sign-in).
 - The launch is cold (a standby's sandbox and environment are fixed), stops with status 2 without the sandbox or the
   loopback library (`--no-sandbox`, Linux), and for a list that is not host names.
-- Checked: `scripts/check-network-allow.sh` (24 assertions from inside the sandbox, servers made by the script; fails on
+- Checked: `scripts/check-network-allow.sh` (24 assertions from inside the sandbox, servers made by the script, and the test app
+  through `adb shell pm clear` with the proxy still forwarding after it; fails on
   a launcher without the option). By hand: two Flutter apps whose fresh installs call their production API had that call
   refused and logged with nothing forwarded, Firebase's and a push service's Java calls too.
 - Not done: UDP and QUIC (refused, as everything direct); a per-port loopback list (any local port is reachable, as

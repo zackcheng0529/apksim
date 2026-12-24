@@ -1619,7 +1619,8 @@ if [[ -n "${NET_ALLOW:-}" ]]; then
   [[ ${#ENVP[@]} -eq 0 ]] && ENVP=(/usr/bin/env)
   # Native HTTP clients (Dart's among them) read these; the JVM's clients read the properties.
   ENVP+=("http_proxy=http://127.0.0.1:$ALLOW_PORT" "https_proxy=http://127.0.0.1:$ALLOW_PORT" "HTTP_PROXY=http://127.0.0.1:$ALLOW_PORT"
-    "HTTPS_PROXY=http://127.0.0.1:$ALLOW_PORT" "no_proxy=localhost,127.0.0.1,::1" "NO_PROXY=localhost,127.0.0.1,::1")
+    "HTTPS_PROXY=http://127.0.0.1:$ALLOW_PORT" "no_proxy=localhost,127.0.0.1,::1" "NO_PROXY=localhost,127.0.0.1,::1"
+    "APKSIM_KEEP_FD=9")   # the proxy's lifeline, kept open when the instance launches itself again (standby.c)
   EXTRA+=("-Dhttp.proxyHost=127.0.0.1" "-Dhttp.proxyPort=$ALLOW_PORT" "-Dhttps.proxyHost=127.0.0.1" "-Dhttps.proxyPort=$ALLOW_PORT"
     "-Dhttp.nonProxyHosts=localhost|127.*|[::1]" "-Dapksim.netAllowOffline=$ALLOW_OFFLINE_FILE")
   [[ -z "${APKSIM_SANDBOX_TEST:-}" ]] || ENVP+=("APKSIM_NET_ALLOW_OFFLINE_FILE=$ALLOW_OFFLINE_FILE")   # scripts/check-network-allow.sh

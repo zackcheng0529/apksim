@@ -1024,6 +1024,10 @@ final class AdbShell {
         if (p == null) return 1;
         Intent in = p.intent;
         print("Starting: " + describe(in) + "\n");
+        if (!p.onlyView() && Restarts.startAfterClear(in, pkg())) {
+          if (p.wait) print("Status: ok\nLaunchState: COLD\nActivity: " + pkg() + "\nTotalTime: 0\nWaitTime: 0\nComplete\n");
+          return 0;
+        }
         long t0 = System.nanoTime();
         String r;
         if (p.onlyView()) {
@@ -1568,6 +1572,9 @@ final class AdbShell {
           return Packages.installed(which) ? 0 : 1;
         }
         String why = Restarts.clearData(500);
+        // As a device has it once pm answers: the app's process is gone. What is asked in the moments before the
+        // relaunch sees no app, not the app on the data that is going.
+        if (why == null) control("stop-app");
         if (why != null) {
           print("Failed: APKSIM_RUNNING: the app's data is in use by this instance (" + why + "); relaunch it with --fresh,"
               + " or quit it and run scripts/ctl.py erase " + pkg + "\n");
@@ -1807,6 +1814,10 @@ final class AdbShell {
     if (in == null) {
       print("** No activities found to run, monkey aborted.\n");
       return 1;
+    }
+    if (Restarts.startAfterClear(in, pkg())) {
+      print("Events injected: 1\n");
+      return 0;
     }
     String r = start(in);
     if (r.startsWith("Error")) {

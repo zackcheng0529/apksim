@@ -160,7 +160,13 @@ against a Flutter app, and checked by `scripts/adb-harness-check.py APK` on the 
   `clear=1;stopped=1`): the new launch empties the app's data folder first (the slot's /sdcard and settings stay, as
   on a device) and starts no activity. The device is away for the time of a launch (2-3 s for the apps tried), the
   ports and the data slot are the same after it, and jobs of the shell end. Refused, with the reason, in a test run,
-  a serve or beam session, a replay, a network recording and with `--no-relaunch-on-exit`.
+  a serve or beam session, a replay, a network recording and with `--no-relaunch-on-exit`. In the half second before
+  the relaunch the app is stopped (as `am force-stop`), so what asks sees no app, and a start of the app in that time
+  (`am start` or `monkey` without data or extras: a test's "clear, then open", two commands a few milliseconds apart)
+  is not made on the data that is going: it is answered as a start, the relaunch follows at once without `stopped=1`,
+  and the launch that empties the data opens the app (`Restarts.startAfterClear`). Before, such a start opened the app
+  on its old data (a test saw the signed-in screen after a clear) and the relaunch then left it stopped.
+  `adb-harness-check.py` has both orders. Not done: a start with data or extras in that window runs on the old data.
 - **`adb install -r` of another build of the running app** (`Restarts.reinstall`): the APK is copied to
   `installed/PKG/` under the cache root and the instance becomes the launcher again (an exec, the PID stays), on the
   launch's own arguments with the new APK in the old one's place: the launcher, not the JVM's command line, because

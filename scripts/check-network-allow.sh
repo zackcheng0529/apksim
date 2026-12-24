@@ -73,6 +73,35 @@ sleep 1
 left="$(pgrep -f "dev.apksim.net.AllowProxy --hosts localhost:$A" | wc -l | tr -d ' ')"
 check "the proxy ends with the instance" "left=$left" "left=0"
 
+# An instance that launches itself again (the app's own restart, adb's pm clear) execs a new JVM in place: the proxy,
+# which lives for as long as a descriptor of the launcher's is open, has to outlive that, or the app is left with a
+# proxy address nothing answers at. With the test app, where it is built.
+TESTAPK=testapks/composeapp/app/build/outputs/apk/debug/app-debug.apk
+ADB="$(command -v adb || true)"; [[ -n "$ADB" ]] || ADB="${ANDROID_HOME:-/nonexistent}/platform-tools/adb"
+if [[ -f "$TESTAPK" && -x "$ADB" ]]; then
+  export ADB_MDNS=0
+  C=$(free_port); D=$(free_port); S="127.0.0.1:$D"
+  APKSIM_STANDBY=0 ./apksim --headless --control "$C" --adb "$D" --network-allow "localhost:$A" "$TESTAPK" > "$T/instance.log" 2>&1 &
+  PIDS+=($!)
+  for _ in $(seq 1 240); do APKSIM_DRIVE_TRIES=1 python3 scripts/drive.py "$C" ping 2>/dev/null | grep -q pong && break; sleep 0.25; done
+  for _ in $(seq 1 40); do "$ADB" connect "$S" > /dev/null 2>&1; [[ "$("$ADB" -s "$S" get-state 2>/dev/null)" == device ]] && break; sleep 0.5; done
+  cleared="$("$ADB" -s "$S" shell pm clear dev.apksim.composeapp 2>&1 < /dev/null)"
+  check "pm clear is taken" "$cleared" "Success"
+  for _ in $(seq 1 120); do grep -q "launching the app again" "$T/instance.log" && break; sleep 0.25; done
+  sleep 1
+  for _ in $(seq 1 240); do APKSIM_DRIVE_TRIES=1 python3 scripts/drive.py "$C" ping 2>/dev/null | grep -q pong && break; sleep 0.25; done
+  P="$(sed -n 's/.*through 127\.0\.0\.1:\([0-9]*\);.*/\1/p' "$T/instance.log" | head -1)"
+  code="$(curl -s -o /dev/null -w '%{http_code}' -x "http://127.0.0.1:$P" --max-time 5 "http://localhost:$A/")"
+  check "the proxy outlives the instance launching itself again" "after pm clear: $code" "after pm clear: 200"
+  "$ADB" disconnect "$S" > /dev/null 2>&1
+  python3 scripts/drive.py "$C" 'quit' > /dev/null 2>&1
+  sleep 1
+  left="$(pgrep -f "dev.apksim.net.AllowProxy --hosts localhost:$A" | wc -l | tr -d ' ')"
+  check "and still ends with it" "left=$left" "left=0"
+else
+  echo "skip the relaunch check: it needs the built test app and adb"
+fi
+
 out="$(run "echo started" --network-allow "not a host")"
 check "a bad list stops the launch" "$out" "--network-allow: not a host name"
 checknot "a bad list starts nothing" "$out" "started"

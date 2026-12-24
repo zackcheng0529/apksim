@@ -179,8 +179,31 @@ final class Restarts {
   static String clearData(long delayMs) {
     String why = fixed();
     if (why != null) return why;
-    later(delayMs, () -> relaunch(recent(), "clear=1;stopped=1;"));
+    clearing = true;
+    // Sooner when the start that follows a clear has come (startAfterClear), with time for its answer to leave.
+    later(() -> {
+      long end = System.nanoTime() + delayMs * 1_000_000L;
+      while (!reopen && System.nanoTime() < end) Thread.sleep(20);
+      if (reopen) Thread.sleep(100);
+    }, () -> relaunch(recent(), reopen ? "clear=1;" : "clear=1;stopped=1;"));
     return null;
+  }
+
+  private static volatile boolean clearing;
+  private static volatile boolean reopen;
+
+  /**
+   * A start of the app's launcher activity that comes after `pm clear` was answered and before the instance has
+   * launched itself again (a test's "clear, then open" is two commands a few milliseconds apart): it would open the
+   * app on the data that is about to go, and the relaunch would then end it. The launch that empties the data makes
+   * the start instead. True when taken: the caller answers as for a start, and starts nothing.
+   */
+  static boolean startAfterClear(android.content.Intent in, String pkg) {
+    if (!clearing || in == null || in.getData() != null || (in.getExtras() != null && !in.getExtras().isEmpty())) return false;
+    android.content.ComponentName c = in.getComponent();
+    if (c != null ? !c.getPackageName().equals(pkg) : in.getPackage() != null && !in.getPackage().equals(pkg)) return false;
+    reopen = true;
+    return true;
   }
 
   /**
@@ -235,9 +258,17 @@ final class Restarts {
   }
 
   private static void later(long delayMs, java.util.function.Supplier<String> relaunch) {
+    later(() -> Thread.sleep(delayMs), relaunch);
+  }
+
+  private interface Wait {
+    void until() throws InterruptedException;
+  }
+
+  private static void later(Wait wait, java.util.function.Supplier<String> relaunch) {
     Thread t = new Thread(() -> {
       try {
-        Thread.sleep(delayMs);
+        wait.until();
       } catch (InterruptedException e) {
         return;
       }

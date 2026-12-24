@@ -197,6 +197,18 @@ def main():
         loopback_only("after pm clear")
         print("ok: pm clear (the device answered again %.1f s later)" % (took + 1.5))
 
+        # A test's "clear, then open", two commands with nothing between them: the start is not made on the data that
+        # is about to go (the relaunch would end it at once); the launch that empties the data makes it.
+        expect("run-as %s touch files/harness-marker" % pkg, 0)
+        expect("pm clear " + pkg, 0, "Success")
+        expect("am start -n " + launcher, 0)
+        time.sleep(1.5)
+        booted(60, "pm clear and a start")
+        started(pkg)
+        if sh("run-as %s ls files/harness-marker" % pkg)[0] == 0:
+            fail("the app's file is still there after pm clear and a start")
+        print("ok: pm clear with a start right behind it: the app is open, on empty data")
+
         # Another build over the running one: the same APK with a comment in its zip.
         expect("run-as %s touch files/harness-marker" % pkg, 0)
         other = os.path.join(work, "other.apk")

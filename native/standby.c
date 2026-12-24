@@ -217,7 +217,12 @@ JNIEXPORT jint JNICALL Java_dev_apksim_Standby_nativeExec(JNIEnv *env, jclass c,
 #endif
   struct rlimit rl;
   int max = getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY && rl.rlim_cur < 65536 ? (int) rl.rlim_cur : 65536;
+  // All but the launcher's own (APKSIM_KEEP_FD): the --network-allow proxy lives for as long as that descriptor is
+  // open, and a relaunch without it left the app with a proxy address nothing answers at.
+  const char *kept = getenv("APKSIM_KEEP_FD");
+  int keep = kept && *kept ? atoi(kept) : -1;
   for (int fd = 3; fd < max; fd++) {
+    if (fd == keep) continue;
     int f = fcntl(fd, F_GETFD);
     if (f >= 0) fcntl(fd, F_SETFD, f | FD_CLOEXEC);
   }
