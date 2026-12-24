@@ -79,13 +79,14 @@ public final class AllowProxy {
   }
 
   public static void main(String[] args) throws Exception {
-    String hosts = null;
+    String hosts = null, standInList = null;
     Path portFile = null;
     for (int i = 0; i + 1 < args.length; i += 2) {
       switch (args[i]) {
         case "--hosts" -> hosts = args[i + 1];
         case "--port-file" -> portFile = Path.of(args[i + 1]);
         case "--offline-file" -> offlineFile = Path.of(args[i + 1]);
+        case "--stand-ins" -> standInList = args[i + 1];
         default -> {
           System.err.println("AllowProxy: unknown option " + args[i]);
           System.exit(2);
@@ -101,6 +102,22 @@ public final class AllowProxy {
     } catch (IllegalArgumentException e) {
       System.err.println("--network-allow: not a host name, HOST:PORT or *.DOMAIN: " + e.getMessage());
       System.exit(2);
+    }
+    // --network-host H=ADDR:PORT with an allow-list: a server on this Mac stands in for H (a fixture, with
+    // --network-trust for its certificate). Only an address of this Mac: a mapping must not be a way round the list.
+    if (standInList != null) {
+      for (String m : standInList.split(",")) {
+        int eq = m.indexOf('='), c = m.lastIndexOf(':');
+        String to = eq > 0 && c > eq ? m.substring(eq + 1, c) : "";
+        int port = c > eq ? number(m.substring(c + 1)) : -1;
+        if (to.startsWith("[") && to.endsWith("]")) to = to.substring(1, to.length() - 1);
+        if (port < 1 || !(to.equals("127.0.0.1") || to.equals("::1") || to.equals("localhost"))) {
+          System.err.println("--network-host with --network-allow: " + m + " is not HOST=127.0.0.1:PORT (only a server on"
+              + " this Mac may stand in for a host; another address goes on the allow-list itself)");
+          System.exit(2);
+        }
+        standIns.put(m.substring(0, eq).toLowerCase(Locale.ROOT), new InetSocketAddress(InetAddress.getByName(to), port));
+      }
     }
     ServerSocket server = new ServerSocket(0, 64, InetAddress.getByName("127.0.0.1"));
     // Written whole, then moved: the launcher reads the file as soon as it is there.
@@ -121,6 +138,8 @@ public final class AllowProxy {
       Thread.ofVirtual().start(() -> serve(s));
     }
   }
+
+  private static final java.util.Map<String, InetSocketAddress> standIns = new java.util.concurrent.ConcurrentHashMap<>();
 
   private static boolean offline() {
     return offlineFile != null && Files.exists(offlineFile);
@@ -194,17 +213,18 @@ public final class AllowProxy {
       }
       host = host.toLowerCase(Locale.ROOT);
       if (host.startsWith("[") && host.endsWith("]")) host = host.substring(1, host.length() - 1);
-      if (port < 1 || offline() || !allowed(host, port)) {
+      InetSocketAddress standIn = standIns.get(host);
+      if (port < 1 || offline() || (standIn == null && !allowed(host, port))) {
         say(offline() ? "refused (offline)" : "refused", host, port);
         answer(out, "403 Forbidden");
         return;
       }
-      say("allowed", host, port);
+      say(standIn != null ? "answered on this Mac (port " + standIn.getPort() + "), not sent on:" : "allowed", host, port);
       up = new Socket();
       open.add(up);
       open.add(client);
       try {
-        up.connect(new InetSocketAddress(host, port), 20_000);
+        up.connect(standIn != null ? standIn : new InetSocketAddress(host, port), 20_000);
       } catch (IOException e) {
         answer(out, "502 Bad Gateway");
         return;

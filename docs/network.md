@@ -71,6 +71,9 @@ a patch of a gRPC message. Clients that offer HTTP/1.1 too are still read as HTT
 --network-replay-timing T    none (default: answer at once) or recorded (wait as long as the server took)
 --network-host H=ADDR[:PORT] send connections for host H to ADDR (and PORT) instead: a fixture server for an address
                              compiled into the app (repeatable, comma-separated; IPv6 as [::1] or [::1]:8443)
+                             With --network-allow the address must be this Mac's (127.0.0.1, [::1], localhost):
+                             the allow-list proxy hands the host's connections to that server and sends nothing
+                             on, whether or not the host is on the list (logged "answered on this Mac")
 --network-trust FILE         also trust this PEM/DER certificate on the way out (recording against a local HTTPS
                              server with a self-signed certificate): a server the app's own TLS refuses is let
                              through only if its chain holds, or was issued by, one of these, and that is logged;

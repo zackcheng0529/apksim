@@ -1609,7 +1609,8 @@ if [[ -n "${NET_ALLOW:-}" ]]; then
   ALLOW_PORT_FILE="$STATE/tmp/$$/network-allow.port"; ALLOW_OFFLINE_FILE="$STATE/tmp/$$/network-allow.offline"
   rm -f "$ALLOW_PORT_FILE" "$ALLOW_OFFLINE_FILE"
   exec 9> >(exec "$JAVA" -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -Xmx64m -Xss256k -cp "$ROOT/work/apksim.jar" dev.apksim.net.AllowProxy \
-    --hosts "$NET_ALLOW" --port-file "$ALLOW_PORT_FILE" --offline-file "$ALLOW_OFFLINE_FILE" >&2 9>&-)
+    --hosts "$NET_ALLOW" --port-file "$ALLOW_PORT_FILE" --offline-file "$ALLOW_OFFLINE_FILE" \
+    ${NET_HOSTS:+--stand-ins "$NET_HOSTS"} >&2 9>&-)
   ALLOW_PORT=""
   for _ in $(seq 1 100); do
     [[ -s "$ALLOW_PORT_FILE" ]] && { ALLOW_PORT="$(cat "$ALLOW_PORT_FILE")"; break; }

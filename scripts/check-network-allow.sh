@@ -4,7 +4,8 @@
 # (APKSIM_SANDBOX_TEST) with servers made here, no internet: a listed name is forwarded, CONNECT and plain; a name or
 # port not on the list gets 403, a listed name written another way too; a connection that goes around the proxy to an
 # address beyond loopback is refused by the sandbox; while the offline file is there (airplane mode) a listed name is
-# refused as well; a bad list, --no-sandbox or a missing loopback library stops the launch; the proxy ends with it.
+# refused as well; a host mapped with --network-host is answered by a server here and never sent on; a bad list,
+# --no-sandbox or a missing loopback library stops the launch; the proxy ends with it.
 # macOS only (the sandbox is sandbox-exec's). Needs a built checkout (work/apksim.jar, work/runtime/libloopback.dylib).
 set -uo pipefail
 [[ "$(uname -s)" == Darwin ]] || { echo "check-network-allow: macOS only, skipped"; exit 0; }
@@ -101,6 +102,18 @@ if [[ -f "$TESTAPK" && -x "$ADB" ]]; then
 else
   echo "skip the relaunch check: it needs the built test app and adb"
 fi
+
+# --network-host with the list: a server on this Mac stands in for a host that is not on it, and nothing is sent on.
+out="$(run "
+echo \"stand-in: \$(curl -s --noproxy '' --max-time 10 http://standin.invalid/)\"
+echo \"its neighbour: \$($Q -w '%{http_code}' http://other.invalid/)\"
+" --network-allow "localhost:$A" --network-host "standin.invalid=127.0.0.1:$B")"
+check "a mapped host is answered by the server on this Mac" "$out" "stand-in: served here"
+check "and the log says it was not sent on" "$out" "[apksim] network-allow: answered on this Mac (port $B), not sent on: standin.invalid:80"
+check "a host neither listed nor mapped is still refused" "$out" "its neighbour: 403"
+out="$(run "echo started" --network-allow "localhost:$A" --network-host "standin.invalid=192.0.2.1:80")"
+check "a mapping to an address beyond this Mac stops the launch" "$out" "only a server on"
+checknot "and starts nothing" "$out" "started"
 
 out="$(run "echo started" --network-allow "not a host")"
 check "a bad list stops the launch" "$out" "--network-allow: not a host name"

@@ -247,7 +247,13 @@ the app is set to: a build whose fresh install points at its production server, 
   127.0.0.1"; closed, not open, but twelve test cases of an app stopped at their sign-in).
 - The launch is cold (a standby's sandbox and environment are fixed), stops with status 2 without the sandbox or the
   loopback library (`--no-sandbox`, Linux), and for a list that is not host names.
-- Checked: `scripts/check-network-allow.sh` (24 assertions from inside the sandbox, servers made by the script, and the test app
+- **A stand-in for a host (`--network-host H=127.0.0.1:PORT` with the list, 2026-12-24):** the proxy hands H's
+  connections to that server on this Mac and sends nothing on, listed or not (`answered on this Mac (port P), not sent
+  on: H:443`), with `--network-trust` for the server's certificate. For an app whose first request goes to a server a
+  test must not reach and which will not start without an answer. Only a loopback address is taken (another one stops
+  the launch): a mapping is not a way round the list. Before, a native client's request for a mapped host went to the
+  proxy as any other and was refused, so the mapping did nothing under the list.
+- Checked: `scripts/check-network-allow.sh` (29 assertions from inside the sandbox, servers made by the script, and the test app
   through `adb shell pm clear` with the proxy still forwarding after it; fails on
   a launcher without the option). By hand: two Flutter apps whose fresh installs call their production API had that call
   refused and logged with nothing forwarded, Firebase's and a push service's Java calls too.
