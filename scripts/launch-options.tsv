@@ -62,6 +62,7 @@ option	value	cli	serve	beam	mcp	note
 --network-inspect-rules	value	yes	server-only	server-only	no: the serve and beam servers' own	
 --network-loose	flag	yes	no: only with --network replay	no: only with --network replay	no: only with --network replay	
 --network-match	value	yes	no: only with --network replay	no: only with --network replay	no: only with --network replay	
+--network-allow	value	yes	no: not started for a session: the allow-list proxy is the launcher's own	no: not started for a session: the allow-list proxy is the launcher's own	no: not started for a session: the allow-list proxy is the launcher's own	
 --network-profile	value	yes	yes	yes	yes	
 --network-redact	value	yes	no: only with --network record	no: only with --network record	no: only with --network record	
 --network-replay-mark	value	yes	no: only with --network replay	no: only with --network replay	no: only with --network replay	
