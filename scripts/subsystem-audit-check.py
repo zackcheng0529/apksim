@@ -36,8 +36,9 @@ assert r.returncode == 0, r.stderr
 (a,) = json.loads(r.stdout)
 subs = a['subsystems']
 code = lambda k: subs[k]['app'] + subs[k]['lib']
-# The test app's own classes (BleActivity, CameraActivity, the Keystore button, the Bind button, BiometricPrompt).
-for k in ('ble', 'camera', 'keystore', 'biometrics'):
+# The test app's own classes (BleActivity, CameraActivity, the Keystore button, the Bind button, BiometricPrompt,
+# WebPageActivity).
+for k in ('ble', 'camera', 'keystore', 'biometrics', 'webview'):
     want(subs[k]['app'] > 0, '%s: expected its own classes to refer to it' % k)
 # Its libraries (AppCompat's TwilightManager, CameraX, WorkManager) refer to these through code, not just the manifest.
 for k in ('location-manager', 'background-work', 'camera', 'mediacodec'):
@@ -45,7 +46,7 @@ for k in ('location-manager', 'background-work', 'camera', 'mediacodec'):
 # Not used by the app or its libraries: a hit would send the owner after the wrong stand-in.
 for k in ('nfc', 'usb', 'firebase', 'play-location', 'play-services', 'native-audio'):
     want(code(k) + subs[k]['manifest'] == 0, '%s: expected unused, found %s (%s)' % (k, subs[k], subs[k]['example']))
-for k in ('telephony-sms', 'microphone', 'webview'):   # library compat code only
+for k in ('telephony-sms', 'microphone'):   # library compat code only
     want(subs[k]['app'] == 0, '%s: the app\'s own classes do not use it, found %d' % (k, subs[k]['app']))
 want(a['package'] == 'dev.apksim.composeapp' and a['appPrefix'] == 'Ldev/apksim/composeapp/', 'package/prefix %r %r' % (a['package'], a['appPrefix']))
 want(str(a['minSdk']).isdigit() and str(a['targetSdk']).isdigit(), 'sdk levels %r %r' % (a['minSdk'], a['targetSdk']))

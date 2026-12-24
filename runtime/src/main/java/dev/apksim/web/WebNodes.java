@@ -89,7 +89,11 @@ final class WebNodes extends AccessibilityNodeProvider {
     build(J.list(ax.get("nodes")), dom);
   }
 
+  /** The label's box of an input inside a label, by the input's DOM node id: filled by build, read while it adds nodes. */
+  private final Map<Long, double[]> labels = new HashMap<>();
+
   private void build(List<Object> ax, Map<String, Object> dom) {
+    labels.clear();
     // Where each element is, and an input's attributes, by the DOM node's id.
     Map<Long, double[]> boxes = new HashMap<>();
     Map<Long, Map<String, String>> attributes = new HashMap<>();
@@ -111,6 +115,27 @@ final class WebNodes extends AccessibilityNodeProvider {
         if (b.size() < 4) continue;
         boxes.putIfAbsent((long) J.num(backend.get(n)),
             new double[] {J.num(b.get(0)) / zoom - sx, J.num(b.get(1)) / zoom - sy, J.num(b.get(2)) / zoom, J.num(b.get(3)) / zoom});
+      }
+      // A checkbox or radio button's place includes its label's, as the browser's own tree has it: a page that draws
+      // its own tick hides the input itself, at no size, inside the label.
+      List<Object> parents = J.list(J.at(d, "nodes", "parentIndex"));
+      List<Object> names = J.list(J.at(d, "nodes", "nodeName"));
+      Map<Integer, double[]> byIndex = new HashMap<>();
+      for (int i = 0; i < index.size() && i < bounds.size(); i++) {
+        int n = J.integer(index.get(i));
+        if (n >= 0 && n < backend.size()) byIndex.putIfAbsent(n, boxes.get((long) J.num(backend.get(n))));
+      }
+      for (int n = 0; n < backend.size() && n < names.size() && n < parents.size(); n++) {
+        int name = J.integer(names.get(n));
+        if (name < 0 || name >= strings.size() || !"INPUT".equalsIgnoreCase(J.str(strings.get(name)))) continue;
+        int up = J.integer(parents.get(n));
+        for (int steps = 0; up >= 0 && up < names.size() && steps < 6; steps++, up = J.integer(parents.get(up))) {
+          int upName = J.integer(names.get(up));
+          if (upName < 0 || upName >= strings.size() || !"LABEL".equalsIgnoreCase(J.str(strings.get(upName)))) continue;
+          double[] label = byIndex.get(up);
+          if (label != null && label[2] > 0 && label[3] > 0) labels.put((long) J.num(backend.get(n)), label);
+          break;
+        }
       }
       for (int n = 0; n < attrs.size() && n < backend.size(); n++) {
         List<Object> a = J.list(attrs.get(n));
@@ -180,6 +205,16 @@ final class WebNodes extends AccessibilityNodeProvider {
     node.kind = attrs.getOrDefault("type", "");
     node.hint = attrs.getOrDefault("placeholder", "");
     node.box = boxes.get(node.backend);
+    double[] label = role.equals("checkbox") || role.equals("radio") || role.equals("switch") ? labels.get(node.backend) : null;
+    if (label != null) {
+      if (node.box == null || node.box[2] <= 0 || node.box[3] <= 0) {
+        node.box = label;
+      } else {
+        double l = Math.min(node.box[0], label[0]), t = Math.min(node.box[1], label[1]);
+        double r = Math.max(node.box[0] + node.box[2], label[0] + label[2]), bt = Math.max(node.box[1] + node.box[3], label[1] + label[3]);
+        node.box = new double[] {l, t, r - l, bt - t};
+      }
+    }
     made.put(node.id, node);
     into.add(node.id);
     boolean field = TEXT_FIELDS.contains(role) && (node.editable || !role.equals("combobox"));

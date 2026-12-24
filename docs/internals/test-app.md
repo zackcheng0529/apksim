@@ -85,6 +85,10 @@ so a failure on a newer runtime is either the platform's change (look it up in t
 
 ## Test APKs
 - `testapks/composeapp/app/build/outputs/apk/debug/app-debug.apk`: the main regression app.
+- `apksim://web?url=ADDRESS[&eval=SCRIPT][&clear=1]` (`WebPageActivity`): a WebView under a line of text that lists what its
+  clients heard (also `I/webpage:` in the log): started, finished with the page's cookie and `canGoBack`, errors, a link
+  the client took (an address ending in `#taken`), messages through the `Host` JavaScript interface; Back goes back in
+  the page's history. `scripts/check-web-engine.py` (web-engine.md).
 - `apksim://nativegl` (`NativeSurfaceActivity`): views native code alone draws, a SurfaceView with a render thread's EGL frames and a TextureView with a software
   buffer (`eglfixture.c`; native.md "Native EGL"). Run by `scripts/native-gl-check.py`; the label says why where there is no native EGL.
 - Its protocol and media screens, run by `scripts/media-protocols-check.py APK [--serial SERIAL] [--rules]` (by hand; not in CI
@@ -137,7 +141,8 @@ so a failure on a newer runtime is either the platform's change (look it up in t
   network but for the route `https`, which asks the address it is given: `flutter-check.py` makes a local server, with
   the `openssl` command), one route per feature, opened by `flutterfixture://app/ROUTE`, by FlutterActivity's `route` extra or from its
   first screen: `counter`, `list`, `text`, `animation`, `dialog`, `channels`, `platformview` (AndroidView), `hybridview`
-  (hybrid composition), `texture?kind=surfacetexture|producer`, `semantics`, `images`, `glyphs`, `shader`, `lifecycle`,
+  (hybrid composition), `webview` (an `android.webkit.WebView` as the webview_flutter package shows one, with a page of
+  the app's own: web-engine.md), `texture?kind=surfacetexture|producer`, `semantics`, `images`, `glyphs`, `shader`, `lifecycle`,
   `files`, `https`, `isolate`, `metrics`, `clipboard`; `.TextureModeActivity` is the same app in a TextureView. A route prints
   what it sees as `fixture ROUTE KEY=VALUE` (I/flutter; Kotlin's half `fixture-kt ...`), starts with a band in a colour of
   its own, and says where its widgets are (`fixture spot NAME=X,Y`), so a check can tell "ran" from "drew" without the

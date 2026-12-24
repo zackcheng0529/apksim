@@ -349,9 +349,28 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   - *Semantics*: the first `nodes`, `tap-text`, `ui` or `wait until` turns accessibility on in the app and waits for the tree (control-commands.md, `LateTrees`).
     LocalSend's journey (`scripts/journeys/localsend/send.json`) passes by its labels.
   - *Not done*: the first frame takes 3.2-5.7 s in a cold JVM, the activity being up after 1.0-1.4 (one `sample` of LocalSend: 1.6 of the
-    raster thread's 2.5 s are in `glLinkProgram`, waiting for Metal's compiler; the same without the sandbox). Impeller's external-texture pipeline does not link (ANGLE's Metal has no
-    `GL_OES_EGL_image_external_essl3`): a line in the log, and video or camera textures are not drawn. A descriptor that is ready on the main ALooper (the engine's tasks are a timerfd there) is a message to the main Looper, which waits for
+    raster thread's 2.5 s are in `glLinkProgram`, waiting for Metal's compiler; the same without the sandbox). A platform view (an Android view in a texture: a WebView, a map's view) is drawn: "Hardware buffers as external
+    textures" below. A texture fed through a SurfaceTexture or by `Surface.lockCanvas` on a producer's Surface (some video and camera plugins) is
+    not: `flutter-check.py` `texture_surfacetexture`, `texture_producer` and `hybridview` fail (they did before). A descriptor that is ready on the main ALooper (the engine's tasks are a timerfd there) is a message to the main Looper, which waits for
     Host's next vsync line while something animates, and a frame takes several: animations miss frames. Missing imports: `libvulkan.so`'s `vk*` in TU Expense's llama.cpp libraries. Debug builds (Dart's JIT) were not tried.
+- **Hardware buffers as external textures** (`nativegl.c`). An engine shows a picture Java made (a platform view drawn
+  with `Surface.lockHardwareCanvas` into an ImageReader) as an external texture: `Image.getHardwareBuffer`,
+  `AHardwareBuffer_fromHardwareBuffer`, `eglGetNativeClientBufferANDROID`, `eglCreateImageKHR`,
+  `glEGLImageTargetTexture2DOES` on `GL_TEXTURE_EXTERNAL_OES`, sampled through a `samplerExternalOES`. ANGLE on Metal
+  has neither the buffers nor the sampler (Impeller's "TiledTextureFillExternal" pipeline did not link, and the view's
+  place stayed empty). Here: a canvas locked on a reader whose format is PRIVATE draws into a Bitmap, which the reader
+  hands out as an Image with its pixels (`video.ShadowSimSurface.lockHardwareCanvas`, `camera.ShadowSimImageReader`);
+  that Image's HardwareBuffer is a handle with no native buffer, by which the shim asks for the pixels
+  (`NativeWindows.frameInfo`/`framePixels`); the AHardwareBuffer and the EGL image are that frame; binding the image
+  uploads the pixels into an ordinary 2D texture (`glTexImage2D`, top row first, which is how an external image is
+  sampled); `glBindTexture` and `glTexParameter*` take the external target as the 2D one; and `glShaderSource` blanks
+  the `#extension GL_OES_EGL_image_external*` lines and writes `sampler2D` where `samplerExternalOES` stood, every other
+  byte in place. The newest 12 frames need no reference, as a device's buffer lives while its Java object does; an
+  acquired one lives until released. `flutter-check.py` `platformview` and `webview`: the view's pixels under
+  Flutter's own, redrawn after a tap. Not done: an external and a 2D texture share a unit's binding here (a program
+  sampling both from one unit is not served); `GL_TEXTURE_BINDING_EXTERNAL_OES` is not answered; a copy and an upload
+  per frame, not a shared buffer; YUV buffers; `ASurfaceTexture`, `SurfaceTexture.updateTexImage` from native code and
+  `AImageReader`.
 - `elfloader.c` logs, once per library as it loads, the imports nothing implements (neither another loaded library,
   the shim nor a `host-same` row of the census): `[apksim] lib/arm64-v8a/NAME.so: N imports have no implementation: a, b, c` (names
   counted once each, the list cut at ~400 characters with `(list cut)`, weak imports left out), and after it those the
