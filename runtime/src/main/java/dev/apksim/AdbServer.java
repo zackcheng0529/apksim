@@ -124,13 +124,60 @@ final class AdbServer {
         + (told ? "" : "; no adb server running: one started later lists it by itself") + ")");
   }
 
+  // What `leave` closes, and what it waits for: the commands being answered (shell, exec and sync streams, by when
+  // they were opened).
+  private static final java.util.Set<java.io.Closeable> OPEN = ConcurrentHashMap.newKeySet();
+  private static final Map<Stream, Long> ANSWERING = new ConcurrentHashMap<>();
+  private static final Object LEAVE = new Object();
+  private static volatile long lastOpened;
+  private static volatile boolean leaving;
+
+  /**
+   * The device goes away, between two commands where it can: the instance is about to launch itself again (`pm clear`,
+   * Restarts.clearData). A command cut off part-way reads to a test tool as its helper failing, where the next command
+   * finding no device reads as a device that is restarting, which tools wait out. So this waits for a moment with no
+   * command being answered: one that has lasted 150 ms, for the first second and a half (a tool sends its commands a
+   * few milliseconds apart), then any such moment, and after {@code capMs} it goes whatever is open. A command open
+   * for more than 2 s (logcat, a screen recording) is not waited for. From then on nothing is accepted or opened.
+   */
+  static void leave(long capMs) {
+    long start = System.nanoTime();
+    while (true) {
+      long now = System.nanoTime(), waited = (now - start) / 1_000_000L;
+      synchronized (LEAVE) {
+        boolean answering = false;
+        for (long opened : ANSWERING.values()) answering |= now - opened < 2_000_000_000L;
+        boolean quiet = !answering && (waited > 1500 || now - lastOpened > 150_000_000L);
+        if (quiet || waited >= capMs) {
+          leaving = true;
+          break;
+        }
+      }
+      try {
+        Thread.sleep(10);
+      } catch (InterruptedException e) {
+        return;
+      }
+    }
+    for (java.io.Closeable c : OPEN) {
+      try {
+        c.close();
+      } catch (IOException e) {
+        // Going anyway.
+      }
+    }
+  }
+
   private static void serve(ServerSocket server) {
     AdbLog.install();
+    OPEN.add(server);
     Thread t = new Thread(() -> {
-      while (true) {
+      while (!leaving) {
         try {
           Socket s = server.accept();
           s.setTcpNoDelay(true);
+          OPEN.add(s);
+          if (leaving) s.close();
           Thread c = new Thread(new Connection(s), "apksim-adb-transport");
           c.setDaemon(true);
           c.start();
@@ -216,6 +263,7 @@ final class AdbServer {
       } catch (IOException e) {
         // The adb server went away (adb disconnect, or kill-server).
       } finally {
+        OPEN.remove(socket);
         for (Stream s : streams.values()) s.remoteClosed();
         streams.clear();
       }
@@ -267,8 +315,23 @@ final class AdbServer {
         send(A_CLSE, 0, remote);
         return;
       }
-      Stream s = accept(remote);
-      Thread t = new Thread(() -> serve(s, service), "apksim-adb-" + service.split("[: ]", 2)[0]);
+      Stream s;
+      synchronized (LEAVE) {
+        if (leaving) {
+          send(A_CLSE, 0, remote);
+          return;
+        }
+        s = accept(remote);
+        lastOpened = System.nanoTime();
+        ANSWERING.put(s, lastOpened);
+      }
+      Thread t = new Thread(() -> {
+        try {
+          serve(s, service);
+        } finally {
+          ANSWERING.remove(s);
+        }
+      }, "apksim-adb-" + service.split("[: ]", 2)[0]);
       t.setDaemon(true);
       t.start();
     }

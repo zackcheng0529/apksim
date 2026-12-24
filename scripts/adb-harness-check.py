@@ -209,6 +209,16 @@ def main():
             fail("the app's file is still there after pm clear and a start")
         print("ok: pm clear with a start right behind it: the app is open, on empty data")
 
+        # What a tool sends right behind that start is answered whole: the relaunch comes between two commands, not
+        # part-way through one (0.4 s is longer than the relaunch used to wait after a start).
+        expect("pm clear " + pkg, 0, "Success")
+        expect("am start -n " + launcher, 0)
+        expect("sleep 0.4; echo whole", 0, "whole")
+        time.sleep(1.5)
+        booted(60, "pm clear, a start and a command")
+        started(pkg)
+        print("ok: pm clear, a start and a command behind it: the command was answered before the relaunch")
+
         # Another build over the running one: the same APK with a comment in its zip.
         expect("run-as %s touch files/harness-marker" % pkg, 0)
         other = os.path.join(work, "other.apk")

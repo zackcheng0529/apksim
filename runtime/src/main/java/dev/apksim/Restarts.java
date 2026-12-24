@@ -185,8 +185,8 @@ final class Restarts {
       long end = System.nanoTime() + delayMs * 1_000_000L;
       while (!reopen && System.nanoTime() < end) Thread.sleep(20);
       if (reopen) Thread.sleep(100);
-      // A test tool's helper that is part-way through a run finishes it first (LiveInstrumentation.launch).
-      for (int i = 0; i < 150 && LiveInstrumentation.RUNNING.get() > 0; i++) Thread.sleep(20);
+      // Between two of adb's commands, not part-way through one (a test tool's helper reading the screen, an install).
+      AdbServer.leave(5000);
     }, () -> relaunch(recent(), reopen ? "clear=1;" : "clear=1;stopped=1;"));
     return null;
   }

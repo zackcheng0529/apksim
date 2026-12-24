@@ -141,16 +141,7 @@ final class LiveInstrumentation {
     return 1;
   }
 
-  /** Runs that have started and not finished: a relaunch after `pm clear` waits for them (Restarts.clearData). */
-  static final java.util.concurrent.atomic.AtomicInteger RUNNING = new java.util.concurrent.atomic.AtomicInteger();
-
   private void launch(Bundle args, Packages.Installed helper) throws Exception {
-    // After `pm clear` the instance is about to launch itself again, which ends every run in it: one that started
-    // now would be cut off part-way, which a test tool takes for its helper failing (it stopped 3 cases of 15 in a
-    // suite that clears before each). Held here it ends with the connection, as when a device goes away, which tools
-    // retry.
-    for (int i = 0; i < 750 && Restarts.clearing(); i++) Thread.sleep(20);
-    RUNNING.incrementAndGet();
     AppClasses classes = AppClasses.isolated(pkg.apk());
     Loader loader = helper == null ? new Loader(classes)
         : new Loader(classes, AppClasses.isolated(helper.apk()));
@@ -212,7 +203,6 @@ final class LiveInstrumentation {
       b.append("INSTRUMENTATION_CODE: ").append(code).append('\n');
     }
     print(b.toString());
-    RUNNING.decrementAndGet();
     System.err.println("[apksim] am instrument: " + component.flattenToShortString() + " finished (" + code + ")");
     if (AdbServer.TRACE) new Throwable("finish(" + code + ", " + results + ") called from").printStackTrace();
     if (pkg.pkg().equals(Packages.MAESTRO_TEST)) MaestroDriver.stop(false);

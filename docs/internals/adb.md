@@ -167,11 +167,13 @@ against a Flutter app, and checked by `scripts/adb-harness-check.py APK` on the 
   and the launch that empties the data opens the app (`Restarts.startAfterClear`). Before, such a start opened the app
   on its old data (a test saw the signed-in screen after a clear) and the relaunch then left it stopped.
   `adb-harness-check.py` has both orders. Not done: a start with data or extras in that window runs on the old data.
-  An `am instrument` run in that window (a test tool's screen-reading helper, started right behind the start) is not
-  begun: it would be cut off part-way by the relaunch, which the tool took for its helper failing (3 of 15 cases of a
-  suite that clears before each case stopped there); held, it ends with the connection, as when a device goes away,
-  and a run already under way is waited for, up to 3 s (`LiveInstrumentation.RUNNING`). Seen in a tool's suite, not
-  in a check of its own.
+  The relaunch itself comes between two of adb's commands (`AdbServer.leave`): a test tool sends an install, a
+  `dumpsys` and an `am instrument` of its screen-reading helper right behind the start, and one of them cut off
+  part-way read to the tool as its helper failing (two cases of a suite that clears first failed on it every time),
+  where the next command finding no device is a device restarting, which it waits out. So the relaunch waits for a
+  moment with no shell, exec or sync stream being answered (150 ms of quiet at first, any gap after 1.5 s, 5 s at
+  most; a stream open for over 2 s, as logcat, is not waited for), closes the adb port and its connections, and
+  only then launches. Found with `-Dapksim.adbTrace=true`, which prints every service adb opens.
 - **`adb install -r` of another build of the running app** (`Restarts.reinstall`): the APK is copied to
   `installed/PKG/` under the cache root and the instance becomes the launcher again (an exec, the PID stays), on the
   launch's own arguments with the new APK in the old one's place: the launcher, not the JVM's command line, because
