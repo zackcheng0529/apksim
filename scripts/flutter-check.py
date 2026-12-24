@@ -825,6 +825,19 @@ def lifecycle():
 
 
 @case
+def engines_end():
+    """A thread of native code runs its thread_local destructors as it ends, so an engine's threads take what they own
+    with them. Each `am force-stop` and start makes a new engine: forty left 80 timers behind where 64 fit, and the
+    next engine aborted ("Check failed: timer_fd_.is_valid()")."""
+    for i in range(40):
+        app.here()
+        app.cmd("stop-app")
+        app.cmd("restart")
+        app.wait(r"fixture app firstFrame=rasterized", 20, f"the first frame of engine {i + 2}")
+    return "40 engines, one after another"
+
+
+@case
 def files():
     app.open("files")
     return steps("files", {

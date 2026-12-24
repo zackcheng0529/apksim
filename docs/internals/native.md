@@ -167,6 +167,16 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   "Launches on a busy machine").
 - `elfloader.c`, `bionic*.c`, `jnibridge.c`: the Android ELF loader, bionic→libSystem shim, and a JNI table wrapper
   for the AAPCS-vs-Apple varargs difference (chosen by caller address).
+- **thread_local destructors** (`__cxa_thread_atexit_impl`, `bionic.c`): a thread that native code started
+  (`pthread_create`'s `thread_start`) runs them as it ends, newest first, before the keys' destructors, as bionic does;
+  one that calls `pthread_exit` gets there through a key. It was a no-op, so a C++ `thread_local` was never destroyed
+  and what it owned stayed. Seen with a Flutter app under a test rig: an engine's raster and io threads each keep
+  their message loop in one, with a timer descriptor, every `am force-stop` and start makes a new engine, and each
+  left two timers (and their threads) behind until the 64 of the timer table were taken and the next engine aborted
+  ("Check failed: timer_fd_.is_valid()", about 30 restarts in). `flutter-check.py`'s `engines_end` starts 40 engines
+  one after another: it aborts without this and passes with it; by hand, 12 restarts of a large Flutter app kept 4
+  timer threads where 8 restarts had left 21. Not done: a thread the JVM started registers nothing (a Java thread
+  that ran native code and then ends keeps its thread_locals), and neither does the main thread.
 - `bionic.c` also has `timerfd_create`/`timerfd_settime` (Mac only, Linux has glibc's: a pipe fed by a thread per
   timer, freed when ELF code calls `close` on it (`net_close`; not `dup2` over it); expirations are added up and written as one 8-byte count while the pipe
   is empty (asked again once the thread is not between taking the old count back and sending the sum: a read at the

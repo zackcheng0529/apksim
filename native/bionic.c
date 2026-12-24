@@ -995,6 +995,27 @@ static int is_detached(pthread_t t) {
 static void thread_exiting(void *unused) { set_detached(pthread_self(), 0); }
 static void make_exit_key(void) { pthread_key_create(&exit_key, thread_exiting); }
 
+// thread_local destructors (__cxa_thread_atexit_impl), for the threads ELF code starts: run when the thread ends,
+// newest first, before the keys' destructors as bionic does. Without them a C++ thread_local was never destroyed, so
+// what it owned stayed: a Flutter engine's raster and io threads each keep their message loop in one, with a timer
+// descriptor, and every engine an app made (one per `am force-stop` and start) left two timers and their threads
+// behind until the timer table was full and the next engine aborted ("Check failed: timer_fd_.is_valid()").
+// A thread the JVM started registers nothing (it ends with the process, or long after the library's own teardown).
+typedef struct TlsDtor { void (*fn)(void *); void *arg; struct TlsDtor *next; } TlsDtor;
+static pthread_key_t tls_dtor_key;
+static pthread_once_t tls_dtor_once = PTHREAD_ONCE_INIT;
+static void tls_dtors_run(void *unused) {
+  (void)unused;
+  // A destructor may register another: taken from the key each turn until none is left.
+  for (TlsDtor *d; (d = pthread_getspecific(tls_dtor_key)) != NULL;) {
+    pthread_setspecific(tls_dtor_key, d->next);
+    d->fn(d->arg);
+    free(d);
+  }
+}
+static void make_tls_dtor_key(void) { pthread_key_create(&tls_dtor_key, tls_dtors_run); }
+static __thread int tls_elf_thread;  // 1 in a thread thread_start runs
+
 typedef struct { void *(*fn)(void *); void *arg, *signals; } ThreadStart;
 void jt_alt_install(void);  // jnibridge.c: an alternate signal stack, so a stack overflow is reported (issue 876)
 static void *thread_start(void *p) {
@@ -1003,7 +1024,11 @@ static void *thread_start(void *p) {
   jt_alt_install();
   signals_begin(s.signals);
   pthread_setspecific(exit_key, (void *)1);  // so thread_exiting runs
-  return s.fn(s.arg);
+  pthread_once(&tls_dtor_once, make_tls_dtor_key);
+  tls_elf_thread = 1;
+  void *r = s.fn(s.arg);
+  tls_dtors_run(NULL);  // (a thread that calls pthread_exit instead gets there through the key)
+  return r;
 }
 // Under the lock: once detached, the thread may exit (its record dropped under the lock) and its pthread_t go to a new
 // thread (recorded under the lock), neither of which can then come between the detach and this record.
@@ -1885,7 +1910,17 @@ static char *s_gnu_strerror_r(int errnum, char *buf, size_t len) {
 }
 static int s_cxa_finalize(void *d) { return 0; }
 static int s_cxa_atexit(void (*f)(void *), void *a, void *d) { return 0; }
-static int s_cxa_thread_atexit(void (*f)(void *), void *a, void *d) { return 0; }
+static int s_cxa_thread_atexit(void (*f)(void *), void *a, void *dso) {
+  (void)dso;
+  if (!tls_elf_thread) return 0;
+  TlsDtor *d = malloc(sizeof *d);
+  if (!d) return -1;
+  d->fn = f;
+  d->arg = a;
+  d->next = pthread_getspecific(tls_dtor_key);
+  pthread_setspecific(tls_dtor_key, d);
+  return 0;
+}
 
 // dynamic loader, for libraries that look things up themselves
 typedef struct { const char *dli_fname; void *dli_fbase; const char *dli_sname; void *dli_saddr; } ADlInfo;
