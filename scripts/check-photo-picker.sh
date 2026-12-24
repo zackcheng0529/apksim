@@ -4,7 +4,7 @@
 # taken on DATE", newest first, beside the picker's note and its Dismiss button; a tap on a tile (found in `uiautomator
 # dump`, as a test tool finds it) answers the app with that picture; Back cancels; with no picture on the device the
 # picker waits for `pick` as before. Then the clean-up a rig does: `rm -f` with a file name pattern, and `content
-# query` / `content delete --where` on MediaStore.
+# query` / `content delete --where` on MediaStore; and what a test tool sends when it opens an app (`appops set`).
 #   scripts/check-photo-picker.sh [APK]     needs adb on the PATH or in $ANDROID_HOME/platform-tools; skipped without
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -102,5 +102,15 @@ out="$(sh "content query --uri content://media/external/images/media --where \"_
 check "and content query finds none" "$out" "No result found."
 out="$(sh "echo 'quoted-*' /sdcard/Pic*/check")"
 check "a quoted pattern and one above the last part stay as written" "$out" "quoted-* /sdcard/Pic*/check"
+
+
+# What a test tool sends as it opens an app with permissions set up, and must not fail on.
+PK="$(sh pm list packages -3 | head -1 | tr -d '\r' | sed 's/^package://')"
+out="$(sh "appops set $PK POST_NOTIFICATION allow && appops set --user 0 $PK CAMERA deny && appops get $PK CAMERA")"
+check "appops set is taken and read back" "$out" "CAMERA: deny"
+out="$(sh "appops set no.such.app CAMERA allow || echo refused")"
+check "appops for another package is refused" "$out" "refused"
+out="$(sh "pm clear-permission-flags $PK android.permission.CAMERA user-set user-fixed && wm dismiss-keyguard && cat /proc/uptime")"
+check "pm clear-permission-flags, wm dismiss-keyguard and /proc/uptime answer" "$out" " 0.00"
 
 [[ $fails == 0 ]] && echo "check-photo-picker: all ok" || { echo "check-photo-picker: FAILED"; tail -20 "$T/log.txt"; tail -5 "$T/adb.txt"; exit 1; }

@@ -570,6 +570,9 @@ final class AdbShell {
       case "monkey" -> {
         return monkey(args);
       }
+      case "appops" -> {
+        return appops(args);
+      }
       case "logcat" -> {
         return logcat(args);
       }
@@ -638,6 +641,10 @@ final class AdbShell {
         int status = 0;
         for (String f : args) {
           byte[] proc = Jobs.procFile(Paths.normalize(f, cwd));
+          // /proc/uptime: seconds since boot and idle seconds, by the device's clock.
+          if (proc == null && Paths.normalize(f, cwd).equals("/proc/uptime")) {
+            proc = String.format(java.util.Locale.ROOT, "%.2f 0.00%n", android.os.SystemClock.elapsedRealtime() / 1000.0).getBytes(StandardCharsets.UTF_8);
+          }
           if (proc != null) {
             out.write(proc);
             continue;
@@ -1500,6 +1507,10 @@ final class AdbShell {
         print(removed ? "Success\n" : "Failure [DELETE_FAILED_INTERNAL_ERROR]\n");
         return removed ? 0 : 1;
       }
+      case "clear-permission-flags" -> {
+        // user-set, user-fixed and the like: a grant here carries none, so there is nothing to clear.
+        return a.size() < 4 ? usage("pm clear-permission-flags [--user USER] PACKAGE PERMISSION FLAG...") : 0;
+      }
       case "grant", "revoke" -> {
         if (a.size() < 3) return usage("pm " + a.get(0) + " PACKAGE PERMISSION");
         int i = 1;
@@ -1598,6 +1609,9 @@ final class AdbShell {
     Device d = Device.current();
     String op = a.isEmpty() ? "" : a.get(0);
     switch (op) {
+      case "dismiss-keyguard" -> {
+        return 0;  // the device is never locked
+      }
       case "size" -> {
         // wm size WxH (pixels) resizes the display as dragging the window does; reset goes back to the preset.
         if (a.size() > 1) {
@@ -1771,6 +1785,9 @@ final class AdbShell {
           return reply(control("network", "cellular", r.get(1).equals("enable") ? "on" : "off"), false);
         }
         return usage("cmd phone data enable|disable");
+      }
+      case "appops" -> {
+        return appops(r);
       }
       default -> {
         print("Can't find service: " + a.get(0) + "\n");
@@ -2740,6 +2757,42 @@ final class AdbShell {
       }
     }
     return any ? status : usage("kill [-SIGNAL] PID...");
+  }
+
+  /** What `appops set` was told, by "OP" (the app's package is the only one): read back by `appops get`. */
+  private static final Map<String, String> APP_OPS = new ConcurrentHashMap<>();
+
+  /**
+   * appops set|get [--user N] PACKAGE [OP [MODE]], as test tools call it beside `pm grant` when they set an app's
+   * permissions up. The mode is kept and read back; nothing here consults it (what the app may do is `pm grant`'s
+   * and `permission`'s), so `deny` for an op does not take a granted permission away.
+   */
+  private int appops(List<String> args) throws IOException {
+    List<String> a = new ArrayList<>(args);
+    String usage = "appops set|get [--user USER] PACKAGE [OP [MODE]]";
+    if (a.isEmpty() || !a.get(0).matches("set|get")) return usage(usage);
+    boolean set = a.remove(0).equals("set");
+    if (a.size() >= 2 && a.get(0).equals("--user")) a.subList(0, 2).clear();
+    if (a.isEmpty() || set && a.size() != 3 || !set && a.size() > 2) return usage(usage);
+    if (!a.get(0).equals(pkg())) {
+      print("Error: No UID for " + a.get(0) + " in user 0\n");
+      return 255;
+    }
+    if (set) {
+      if (!a.get(2).matches("allow|deny|ignore|default|foreground|errored")) {
+        print("Error: Mode " + a.get(2) + " is not valid\n");
+        return 255;
+      }
+      String op = a.get(1).replaceFirst("^android:", "").toUpperCase(java.util.Locale.ROOT);
+      if (a.get(2).equals("default")) APP_OPS.remove(op);
+      else APP_OPS.put(op, a.get(2));
+      return 0;
+    }
+    List<String> ops = new ArrayList<>(a.size() == 2
+        ? List.of(a.get(1).replaceFirst("^android:", "").toUpperCase(java.util.Locale.ROOT)) : new java.util.TreeSet<>(APP_OPS.keySet()));
+    if (ops.isEmpty()) print("No operations.\n");
+    for (String op : ops) print(op + ": " + APP_OPS.getOrDefault(op, "default") + "\n");
+    return 0;
   }
 
   /**
