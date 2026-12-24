@@ -33,6 +33,8 @@ final class ActivityResults {
   private Request picking;
   private int pickTicket = -1;
   private boolean pickingMultiple;
+  /** Headless: the picker's own screen (PhotoPicker), while it shows. */
+  private android.app.Dialog pickScreen;
 
   /** Whether this just-started intent was started for a result; if so it is taken off Robolectric's queue. */
   boolean claim(Activity requester, Intent next) {
@@ -120,7 +122,14 @@ final class ActivityResults {
     if (picker && SimWindow.isHeadless() && picking == null) {
       picking = r;
       pickingMultiple = intent.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false);
-      System.err.println("[apksim] file picker waiting (" + mime + "): answer with `pick FILE...` or `pick cancel`");
+      // Nobody is there to use a Mac file panel: pictures on the device are offered on a screen a test can tap.
+      String[] extra = intent.getStringArrayExtra(Intent.EXTRA_MIME_TYPES);
+      boolean images = (mime + (extra == null ? "" : "," + String.join(",", extra))).contains("image/");
+      pickScreen = images ? PhotoPicker.show(requester, path -> {
+        if (picking == r) answerPick(path == null ? List.of() : List.of(path));
+      }) : null;
+      System.err.println("[apksim] file picker waiting (" + mime + "): " + (pickScreen == null ? "" : "tap a photo, or ")
+          + "answer with `pick FILE...` or `pick cancel`");
       return;
     }
     System.err.println("[apksim] no activity for " + intent + ": answered RESULT_CANCELED");
@@ -138,6 +147,13 @@ final class ActivityResults {
     if (pickTicket >= 0) SimWindow.dismissPick();
     pickTicket = -1;
     picking = null;
+    closePickScreen();
+  }
+
+  private void closePickScreen() {
+    android.app.Dialog screen = pickScreen;
+    pickScreen = null;
+    if (screen != null && screen.isShowing()) screen.dismiss();
   }
 
   /** Polled each loop turn: the Mac panel's answer. */
@@ -166,6 +182,7 @@ final class ActivityResults {
   private String answerPick(List<String> paths) {
     Request r = picking;
     picking = null;
+    closePickScreen();
     if (paths.isEmpty()) {
       deliver(r, Activity.RESULT_CANCELED, null);
       return "cancelled";

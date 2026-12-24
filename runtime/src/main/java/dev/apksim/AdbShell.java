@@ -188,7 +188,7 @@ final class AdbShell {
         }
       }
       try {
-        status = exec(c.args);
+        status = exec(expand(c));
       } finally {
         if (out != saved) {
           out.close();
@@ -368,6 +368,8 @@ final class AdbShell {
     boolean append;
     /** Ended by a lone `&`. */
     boolean background;
+    /** The arguments with an unquoted `*`: file name patterns (expand). */
+    final java.util.BitSet patterns = new java.util.BitSet();
   }
 
   /** Splits a line into commands at unquoted ; & && ||, with '' "" and \ quoting, and > / >> redirections. */
@@ -377,6 +379,7 @@ final class AdbShell {
     StringBuilder word = null;
     boolean redirectNext = false;
     boolean discardNext = false;  // the target of 2>
+    boolean star = false;  // this word has an unquoted *
     for (int i = 0; i <= line.length(); i++) {
       char ch = i < line.length() ? line.charAt(i) : '\n';
       // An unquoted lone `&` (`am instrument -w ... &`) ends a command as `;` does: it runs here, and its output
@@ -393,9 +396,13 @@ final class AdbShell {
           String w = word.toString();
           if (discardNext) discardNext = false;
           else if (redirectNext) c.redirect = w;
-          else c.args.add(w);
+          else {
+            if (star) c.patterns.set(c.args.size());
+            c.args.add(w);
+          }
           redirectNext = false;
           word = null;
+          star = false;
         }
         // `< FILE`: standard input from a file; adb's own commands only ever give </dev/null.
         if (ch == '<') discardNext = true;
@@ -439,10 +446,41 @@ final class AdbShell {
       } else if (ch == '\\' && i + 1 < line.length()) {
         word.append(line.charAt(++i));
       } else {
+        star |= ch == '*';
         word.append(ch);
       }
     }
     return cmds;
+  }
+
+  /**
+   * The command's arguments with each file name pattern replaced by the files it matches, sorted, as sh does it (`rm -f
+   * /sdcard/Pictures/shot-*.jpg`); a pattern that matches nothing stays as written. Only the last part of a path is a
+   * pattern, and only `*` is one.
+   */
+  private List<String> expand(Command c) throws IOException {
+    if (c.patterns.isEmpty()) return c.args;
+    List<String> out = new ArrayList<>();
+    for (int i = 0; i < c.args.size(); i++) {
+      String a = c.args.get(i);
+      int slash = a.lastIndexOf('/');
+      String dir = slash < 0 ? "" : a.substring(0, slash + 1);
+      Path in = !c.patterns.get(i) || i == 0 || dir.contains("*") ? null : Paths.host(dir.isEmpty() ? "." : dir, cwd);
+      List<String> found = new ArrayList<>();
+      if (in != null && Files.isDirectory(in)) {
+        String name = a.substring(slash + 1);
+        java.util.regex.Pattern like = java.util.regex.Pattern.compile(
+            java.util.Arrays.stream(name.split("\\*", -1)).map(java.util.regex.Pattern::quote).collect(java.util.stream.Collectors.joining(".*")));
+        try (java.util.stream.Stream<Path> files = Files.list(in)) {
+          files.map(f -> f.getFileName().toString())
+              .filter(f -> like.matcher(f).matches() && (name.startsWith(".") || !f.startsWith(".")))
+              .sorted().forEach(f -> found.add(dir + f));
+        }
+      }
+      if (found.isEmpty()) out.add(a);
+      else out.addAll(found);
+    }
+    return out;
   }
 
   // ---------------------------------------------------------------- commands
@@ -697,6 +735,9 @@ final class AdbShell {
         // viewtree's lines, joined for the one-line control reply, are lines again here.
         if (args.get(0).equals("viewtree") && args.size() == 1) r = r.replace("; ", "\n");
         return reply(r, true);
+      }
+      case "content" -> {
+        return content(args);
       }
       default -> {
         print("/system/bin/sh: " + cmd + ": inaccessible or not found\n");
@@ -2699,6 +2740,54 @@ final class AdbShell {
       }
     }
     return any ? status : usage("kill [-SIGNAL] PID...");
+  }
+
+  /**
+   * content query|delete --uri URI [--projection A:B] [--where SQL] [--sort ORDER]: the app's own ContentResolver, so
+   * the providers a device's `content` reaches from outside and this process has (MediaStore, Settings, the app's own).
+   */
+  private int content(List<String> a) throws Exception {
+    String usage = "content query|delete --uri URI [--projection COLUMN:COLUMN...] [--where SQL] [--sort ORDER]";
+    if (a.isEmpty() || !a.get(0).matches("query|delete")) return usage(usage);
+    Map<String, String> o = new HashMap<>();
+    for (int i = 1; i < a.size(); i += 2) {
+      if (!a.get(i).matches("--(uri|projection|where|sort|user)") || i + 1 >= a.size()) return usage(usage);
+      o.put(a.get(i).substring(2), a.get(i + 1));
+    }
+    if (!o.containsKey("uri")) return usage(usage);
+    android.net.Uri uri = android.net.Uri.parse(o.get("uri"));
+    boolean query = a.get(0).equals("query");
+    if (!query && o.containsKey("projection") || !query && o.containsKey("sort")) return usage(usage);
+    String[] columns = o.containsKey("projection") ? o.get("projection").split(":") : null;
+    String said;
+    try {
+      // (As the system: adb's shell reads and removes everybody's media, whatever the app was granted.)
+      said = onMain(() -> MediaStoreProvider.asSystem(() -> {
+        android.content.ContentResolver cr = app().getContentResolver();
+        if (!query) {
+          cr.delete(uri, o.get("where"), null);
+          return "";
+        }
+        StringBuilder rows = new StringBuilder();
+        try (android.database.Cursor c = cr.query(uri, columns, o.get("where"), null, o.get("sort"))) {
+          if (c == null) throw new IllegalArgumentException("Unknown URL " + uri);
+          while (c.moveToNext()) {
+            rows.append("Row: ").append(c.getPosition()).append(' ');
+            for (int i = 0; i < c.getColumnCount(); i++) {
+              String v = c.getType(i) == android.database.Cursor.FIELD_TYPE_BLOB ? "BLOB" : c.getString(i);
+              rows.append(i == 0 ? "" : ", ").append(c.getColumnName(i)).append('=').append(v == null ? "NULL" : v);
+            }
+            rows.append('\n');
+          }
+          return c.getCount() == 0 ? "No result found.\n" : rows.toString();
+        }
+      }));
+    } catch (RuntimeException e) {
+      print("Error while accessing provider:" + uri.getAuthority() + "\n" + e + "\n");
+      return 1;
+    }
+    print(said);
+    return 0;
   }
 
   private int rm(List<String> a) throws IOException {

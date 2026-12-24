@@ -319,7 +319,26 @@ public final class MediaStoreProvider extends ContentProvider {
     return getContext().checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED;
   }
 
+  /** Set while the device itself asks (asSystem), not the app. */
+  private static final ThreadLocal<Boolean> SYSTEM = new ThreadLocal<>();
+
+  /**
+   * Runs {@code work} as the device's own parts ask the provider: the system's photo picker and adb's shell (`content`)
+   * see and remove everybody's media, whatever the app was granted.
+   */
+  static <T> T asSystem(java.util.function.Supplier<T> work) {
+    Boolean before = SYSTEM.get();
+    SYSTEM.set(true);
+    try {
+      return work.get();
+    } finally {
+      if (before == null) SYSTEM.remove();
+      else SYSTEM.set(before);
+    }
+  }
+
   private static boolean manager() {
+    if (SYSTEM.get() != null) return true;
     try {
       return Environment.isExternalStorageManager();
     } catch (RuntimeException e) {

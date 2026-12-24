@@ -435,6 +435,15 @@
                 <data android:scheme="apksim" android:host="settings-intent" />
             </intent-filter>
         </activity>
+        <!-- apksim://pick-photo: one picture from the system's photo picker, and its size shown. -->
+        <activity android:name=".PhotoPickActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="pick-photo" />
+            </intent-filter>
+        </activity>
         <!-- apksim://mediaplayer?src=NAME: the framework MediaPlayer over an asset's descriptor, as an app plays a sound effect (issue 488). -->
         <activity android:name=".MediaPlayerActivity" android:exported="true">
             <intent-filter>

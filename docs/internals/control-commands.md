@@ -115,7 +115,14 @@ Compose apps need a `recreate`), `a11y [show]` (unlabeled controls, touch target
 (answers a document/photo picker). Activities started for a result now get one (`ActivityResults`): an in-app
 activity's setResult when it finishes; OPEN_DOCUMENT/GET_CONTENT/PICK/PICK_IMAGES open the Mac file panel (sheet;
 headless: `pick`) and return `content://dev.apksim.files/N/NAME` (`PickedFiles`: name, size, stream); anything else
-leaving the app answers RESULT_CANCELED. They resolve to a stand-in for the system's documents app (`InstallState.standInPicker`), as
+leaving the app answers RESULT_CANCELED. Headless, a pick of images also shows a screen (`PhotoPicker`, a dialog over the
+requester) when the device has pictures: MediaStore's images, read as the system (`MediaStoreProvider.asSystem`, so
+without the app's media permission, as a device's picker), newest first, each a tile described "Photo taken on DATE"
+under the picker's privacy note and its Dismiss button, which is what a test written for a device looks for after an
+`adb push` to /sdcard/Pictures. A tap on a tile answers with that file, Back cancels, and `pick` still answers and
+closes it. With no picture on the device nothing is shown and the request waits for `pick`, as before. One picture per
+pick; videos are not listed. Checked by `scripts/check-photo-picker.sh` with the test app's `apksim://pick-photo`
+(not in CI: it needs adb and a test app built from this commit). They resolve to a stand-in for the system's documents app (`InstallState.standInPicker`), as
 libraries ask before they open one (Flutter's file_picker: "Can't find a valid activity to handle the request"; `PickerDiscoveryTest`). A pick from the images or videos resolves with a type or by MediaStore's collection alone (Robolectric's PackageManager does not ask the provider for its type). ACTION_CREATE_DOCUMENT (saving a file)
 and ACTION_OPEN_DOCUMENT_TREE (a folder) are not done, and resolve to nothing. The stand-in is a system package named Files and comes last (priority -1; a
 device's has 100, and offers the others' pickers inside it): the app's own picker for the type opens before it, then another app's under `apksim os`, also
