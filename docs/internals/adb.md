@@ -167,6 +167,11 @@ against a Flutter app, and checked by `scripts/adb-harness-check.py APK` on the 
   and the launch that empties the data opens the app (`Restarts.startAfterClear`). Before, such a start opened the app
   on its old data (a test saw the signed-in screen after a clear) and the relaunch then left it stopped.
   `adb-harness-check.py` has both orders. Not done: a start with data or extras in that window runs on the old data.
+  An `am instrument` run in that window (a test tool's screen-reading helper, started right behind the start) is not
+  begun: it would be cut off part-way by the relaunch, which the tool took for its helper failing (3 of 15 cases of a
+  suite that clears before each case stopped there); held, it ends with the connection, as when a device goes away,
+  and a run already under way is waited for, up to 3 s (`LiveInstrumentation.RUNNING`). Seen in a tool's suite, not
+  in a check of its own.
 - **`adb install -r` of another build of the running app** (`Restarts.reinstall`): the APK is copied to
   `installed/PKG/` under the cache root and the instance becomes the launcher again (an exec, the PID stays), on the
   launch's own arguments with the new APK in the old one's place: the launcher, not the JVM's command line, because

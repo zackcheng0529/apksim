@@ -185,8 +185,15 @@ final class Restarts {
       long end = System.nanoTime() + delayMs * 1_000_000L;
       while (!reopen && System.nanoTime() < end) Thread.sleep(20);
       if (reopen) Thread.sleep(100);
+      // A test tool's helper that is part-way through a run finishes it first (LiveInstrumentation.launch).
+      for (int i = 0; i < 150 && LiveInstrumentation.RUNNING.get() > 0; i++) Thread.sleep(20);
     }, () -> relaunch(recent(), reopen ? "clear=1;" : "clear=1;stopped=1;"));
     return null;
+  }
+
+  /** Whether `pm clear` was answered and the launch that empties the data has yet to come. */
+  static boolean clearing() {
+    return clearing;
   }
 
   private static volatile boolean clearing;
