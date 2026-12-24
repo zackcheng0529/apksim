@@ -66,6 +66,7 @@ typedef struct {
 static JavaVM *vm;
 static jclass helper;
 static jmethodID m_dir, m_sources, m_open, m_size, m_format, m_covers, m_post, m_close, m_bgra, m_surface, m_java_windows, m_display_ended, m_id;
+static jmethodID m_frame_info, m_frame_pixels;  // optional: hardware buffers as external textures
 
 void nativegl_init(void *jenv) {
   JNIEnv *env = jenv;
@@ -94,6 +95,9 @@ void nativegl_init(void *jenv) {
     (*env)->ExceptionDescribe(env);
     return;
   }
+  m_frame_info = (*env)->GetStaticMethodID(env, c, "frameInfo", "(Ljava/lang/Object;)[J");
+  m_frame_pixels = !m_frame_info ? NULL : (*env)->GetStaticMethodID(env, c, "framePixels", "(Ljava/lang/Object;)Ljava/nio/ByteBuffer;");
+  if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
   helper = (*env)->NewGlobalRef(env, c);
 }
 
@@ -1245,6 +1249,272 @@ static EGLBoolean e_swap_interval(EGLDisplay display, EGLint interval) {
 // Nothing schedules frames by time, and every frame is read whole.
 static EGLBoolean e_true(void) { return EGL_TRUE; }
 
+// ---------------------------------------------------------------- hardware buffers as external textures
+// An engine draws a picture Java made (a platform view, a camera or video frame in an ImageReader) as an external
+// texture: Image.getHardwareBuffer, AHardwareBuffer_fromHardwareBuffer, eglGetNativeClientBufferANDROID,
+// eglCreateImageKHR, glEGLImageTargetTexture2DOES on GL_TEXTURE_EXTERNAL_OES, and a shader with a samplerExternalOES.
+// ANGLE on Metal has neither the buffers nor the sampler. Here the buffer is the frame's pixels in Java's memory
+// (NativeWindows.frameInfo and framePixels), the image is the buffer, binding the image uploads the pixels into an
+// ordinary 2D texture, the external target is the 2D one and the sampler a sampler2D. An external texture and a 2D one
+// therefore share a unit's binding, which a device keeps apart: a program that samples both from one unit is not served.
+enum {
+  GL_TEXTURE_2D = 0x0DE1, GL_TEXTURE_EXTERNAL_OES = 0x8D65, GL_TEXTURE_MAG_FILTER = 0x2800, GL_TEXTURE_MIN_FILTER = 0x2801,
+  GL_TEXTURE_WRAP_S = 0x2802, GL_TEXTURE_WRAP_T = 0x2803, GL_LINEAR = 0x2601, GL_CLAMP_TO_EDGE = 0x812F,
+  EGL_NATIVE_BUFFER_ANDROID = 0x3140, HBUFFERS_KEPT = 12,
+};
+typedef struct HBuffer {
+  struct HBuffer *next;
+  int refs;       // AHardwareBuffer_acquire's and our images'
+  int kept;       // among the newest HBUFFERS_KEPT, which need no reference (the Java object has a device's)
+  jobject pixels; // global reference to the direct ByteBuffer
+  uint8_t *address;
+  int w, h;
+  uint64_t id;
+} HBuffer;  // AHardwareBuffer, and an EGLImage of one
+static HBuffer *hbuffers;  // under `lock`, newest first
+
+static HBuffer *hbuffer_find(const void *p) {  // under `lock`
+  for (HBuffer *b = hbuffers; b; b = b->next) {
+    if (b == p) return b;
+  }
+  return NULL;
+}
+
+// Under `lock`: takes [b] out if nothing holds it. The Java reference it had, for the caller to delete outside the lock.
+static jobject hbuffer_drop(HBuffer *b) {
+  if (b->refs > 0 || b->kept) return NULL;
+  for (HBuffer **at = &hbuffers; *at; at = &(*at)->next) {
+    if (*at == b) {
+      *at = b->next;
+      break;
+    }
+  }
+  jobject pixels = b->pixels;
+  free(b);
+  return pixels;
+}
+
+static HBuffer *hb_from_java(JNIEnv *env, jobject buffer) {
+  if (!env || !buffer || !helper || !m_frame_pixels) return NULL;
+  jthrowable app = hold(env);
+  HBuffer *found = NULL;
+  jlongArray info = (jlongArray)(*env)->CallStaticObjectMethod(env, helper, m_frame_info, buffer);
+  if (!threw(env, "AHardwareBuffer_fromHardwareBuffer") && info) {
+    jlong v[3];
+    (*env)->GetLongArrayRegion(env, info, 0, 3, v);
+    pthread_mutex_lock(&lock);
+    for (HBuffer *b = hbuffers; b; b = b->next) {
+      if (b->id == (uint64_t)v[0]) found = b;
+    }
+    pthread_mutex_unlock(&lock);
+    jobject local = found ? NULL : (*env)->CallStaticObjectMethod(env, helper, m_frame_pixels, buffer);
+    if (!found && !threw(env, "AHardwareBuffer_fromHardwareBuffer") && local) {
+      uint8_t *address = (*env)->GetDirectBufferAddress(env, local);
+      HBuffer *b = address && (*env)->GetDirectBufferCapacity(env, local) >= v[1] * v[2] * 4 ? calloc(1, sizeof *b) : NULL;
+      if (b) {
+        b->pixels = (*env)->NewGlobalRef(env, local);
+        b->address = address;
+        b->w = (int)v[1];
+        b->h = (int)v[2];
+        b->id = (uint64_t)v[0];
+        b->kept = 1;
+        jobject gone[HBUFFERS_KEPT];
+        int n = 0, kept = 0;
+        pthread_mutex_lock(&lock);
+        b->next = hbuffers;
+        hbuffers = b;
+        for (HBuffer *o = hbuffers, *after; o; o = after) {
+          after = o->next;
+          if (o->kept && ++kept > HBUFFERS_KEPT) {
+            o->kept = 0;
+            jobject p = hbuffer_drop(o);
+            if (p && n < HBUFFERS_KEPT) gone[n++] = p;
+          }
+        }
+        pthread_mutex_unlock(&lock);
+        while (n > 0) (*env)->DeleteGlobalRef(env, gone[--n]);
+        found = b;
+      }
+    }
+    if (local) (*env)->DeleteLocalRef(env, local);
+    (*env)->DeleteLocalRef(env, info);
+  }
+  let_go(env, app);
+  return found;
+}
+
+static void hb_acquire(HBuffer *b) {
+  pthread_mutex_lock(&lock);
+  if (hbuffer_find(b)) b->refs++;
+  pthread_mutex_unlock(&lock);
+}
+
+static void hb_release(HBuffer *b) {
+  pthread_mutex_lock(&lock);
+  jobject pixels = NULL;
+  if (hbuffer_find(b) && b->refs > 0 && --b->refs == 0) pixels = hbuffer_drop(b);
+  pthread_mutex_unlock(&lock);
+  JNIEnv *env = pixels ? env_for_call() : NULL;
+  if (env) (*env)->DeleteGlobalRef(env, pixels);
+}
+
+typedef struct {
+  uint32_t width, height, layers, format;
+  uint64_t usage;
+  uint32_t stride, rfu0;
+  uint64_t rfu1;
+} HBufferDesc;  // AHardwareBuffer_Desc
+
+static void hb_describe(HBuffer *b, HBufferDesc *out) {
+  if (!out) return;
+  memset(out, 0, sizeof *out);
+  pthread_mutex_lock(&lock);
+  if (hbuffer_find(b)) {
+    out->width = (uint32_t)b->w;
+    out->height = (uint32_t)b->h;
+    out->layers = 1;
+    out->format = 1;         // AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM
+    out->usage = 0x100 | 3;  // GPU_SAMPLED_IMAGE, CPU_READ_OFTEN
+    out->stride = (uint32_t)b->w;
+  }
+  pthread_mutex_unlock(&lock);
+}
+
+static int hb_get_id(HBuffer *b, uint64_t *out) {
+  pthread_mutex_lock(&lock);
+  int ok = hbuffer_find(b) != NULL;
+  if (ok && out) *out = b->id;
+  pthread_mutex_unlock(&lock);
+  return ok ? 0 : -EINVAL;
+}
+
+static int hb_is_ours(const void *p) {
+  if (!p) return 0;
+  pthread_mutex_lock(&lock);
+  int ok = hbuffer_find(p) != NULL;
+  pthread_mutex_unlock(&lock);
+  return ok;
+}
+
+static void *e_native_client_buffer(HBuffer *b) { return hb_is_ours(b) ? b : NULL; }
+
+static void *library_call(const char *name, _Atomic(void *) *slot) {
+  void *fn = atomic_load(slot);
+  if (!fn) {
+    fn = gles_symbol(name);
+    atomic_store(slot, fn);
+  }
+  return fn;
+}
+#define LIBRARY(name, type) ({ static _Atomic(void *) slot_; (type)library_call(name, &slot_); })
+
+static void *e_create_image(EGLDisplay display, EGLContext context, unsigned target, void *buffer, const EGLint *attributes) {
+  if (target == EGL_NATIVE_BUFFER_ANDROID && hb_is_ours(buffer)) {
+    hb_acquire(buffer);
+    return buffer;
+  }
+  void *(*fn)(EGLDisplay, EGLContext, unsigned, void *, const EGLint *) =
+      LIBRARY("eglCreateImageKHR", void *(*)(EGLDisplay, EGLContext, unsigned, void *, const EGLint *));
+  return fn ? fn(display, context, target, buffer, attributes) : NULL;
+}
+
+static EGLBoolean e_destroy_image(EGLDisplay display, void *image) {
+  if (hb_is_ours(image)) {
+    hb_release(image);
+    return EGL_TRUE;
+  }
+  EGLBoolean (*fn)(EGLDisplay, void *) = LIBRARY("eglDestroyImageKHR", EGLBoolean (*)(EGLDisplay, void *));
+  return fn ? fn(display, image) : EGL_FALSE;
+}
+
+static unsigned plain(unsigned target) { return target == GL_TEXTURE_EXTERNAL_OES ? GL_TEXTURE_2D : target; }
+
+static void g_image_target_texture(unsigned target, void *image) {
+  if (!hb_is_ours(image)) {
+    void (*fn)(unsigned, void *) = LIBRARY("glEGLImageTargetTexture2DOES", void (*)(unsigned, void *));
+    if (fn) fn(target, image);
+    return;
+  }
+  HBuffer *b = image;  // its image holds a reference
+  void (*tex_image)(unsigned, int, int, int, int, int, unsigned, unsigned, const void *) =
+      LIBRARY("glTexImage2D", void (*)(unsigned, int, int, int, int, int, unsigned, unsigned, const void *));
+  void (*parameter)(unsigned, unsigned, int) = LIBRARY("glTexParameteri", void (*)(unsigned, unsigned, int));
+  void (*store)(unsigned, int) = LIBRARY("glPixelStorei", void (*)(unsigned, int));
+  if (!tex_image || !parameter || !store) return;
+  store(0x0CF5 /* GL_UNPACK_ALIGNMENT */, 4);
+  tex_image(GL_TEXTURE_2D, 0, GL_RGBA, b->w, b->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, b->address);
+  // An external texture has one level and is complete as it is.
+  parameter(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  parameter(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  parameter(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  parameter(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+}
+
+static void g_bind_texture(unsigned target, unsigned texture) {
+  void (*fn)(unsigned, unsigned) = LIBRARY("glBindTexture", void (*)(unsigned, unsigned));
+  if (fn) fn(plain(target), texture);
+}
+static void g_tex_parameteri(unsigned target, unsigned name, int value) {
+  void (*fn)(unsigned, unsigned, int) = LIBRARY("glTexParameteri", void (*)(unsigned, unsigned, int));
+  if (fn) fn(plain(target), name, value);
+}
+static void g_tex_parameterf(unsigned target, unsigned name, float value) {
+  void (*fn)(unsigned, unsigned, float) = LIBRARY("glTexParameterf", void (*)(unsigned, unsigned, float));
+  if (fn) fn(plain(target), name, value);
+}
+static void g_tex_parameteriv(unsigned target, unsigned name, const int *values) {
+  void (*fn)(unsigned, unsigned, const int *) = LIBRARY("glTexParameteriv", void (*)(unsigned, unsigned, const int *));
+  if (fn) fn(plain(target), name, values);
+}
+static void g_tex_parameterfv(unsigned target, unsigned name, const float *values) {
+  void (*fn)(unsigned, unsigned, const float *) = LIBRARY("glTexParameterfv", void (*)(unsigned, unsigned, const float *));
+  if (fn) fn(plain(target), name, values);
+}
+
+// A shader that samples an external texture, as one that samples a 2D texture: the extension lines go, the sampler's
+// type changes, and every other byte stays where it was (a compiler's line and column numbers still fit).
+static void g_shader_source(unsigned shader, int count, const char *const *strings, const int *lengths) {
+  void (*fn)(unsigned, int, const char *const *, const int *) =
+      LIBRARY("glShaderSource", void (*)(unsigned, int, const char *const *, const int *));
+  if (!fn) return;
+  static const char type[] = "samplerExternalOES", extension[] = "GL_OES_EGL_image_external";
+  size_t total = 0;
+  int external = 0;
+  for (int i = 0; i < count && strings; i++) {
+    if (!strings[i]) continue;
+    size_t n = lengths && lengths[i] >= 0 ? (size_t)lengths[i] : strlen(strings[i]);
+    if (n >= sizeof type - 1 && memmem(strings[i], n, type, sizeof type - 1)) external = 1;
+    total += n;
+  }
+  char *text = external ? malloc(total + 1) : NULL;
+  if (!text) {
+    fn(shader, count, strings, lengths);
+    return;
+  }
+  size_t at = 0;
+  for (int i = 0; i < count; i++) {
+    if (!strings[i]) continue;
+    size_t n = lengths && lengths[i] >= 0 ? (size_t)lengths[i] : strlen(strings[i]);
+    memcpy(text + at, strings[i], n);
+    at += n;
+  }
+  text[total] = 0;
+  for (char *line = text; line && *line; line = strchr(line, '\n') ? strchr(line, '\n') + 1 : NULL) {
+    char *end = strchr(line, '\n');
+    size_t n = end ? (size_t)(end - line) : strlen(line);
+    const char *first = line;
+    while (first < line + n && (*first == ' ' || *first == '\t')) first++;
+    if (*first == '#' && memmem(line, n, "extension", 9) && memmem(line, n, extension, sizeof extension - 1)) memset(line, ' ', n);
+  }
+  for (char *found = text; (found = strstr(found, type));) {
+    memcpy(found, "sampler2D         ", sizeof type - 1);
+    found += sizeof type - 1;
+  }
+  const char *one = text;
+  fn(shader, 1, &one, NULL);
+  free(text);
+}
+
 static void *override_lookup(const char *name);
 
 // What an engine asks for its functions by name: the same as an import of that name gets.
@@ -1270,6 +1540,14 @@ static const struct { const char *name; void *fn; } overrides[] = {
     {"eglSwapInterval", (void *)e_swap_interval}, {"eglPresentationTimeANDROID", (void *)e_true},
     {"eglSetDamageRegionKHR", (void *)e_true}, {"eglGetError", (void *)e_get_error},
     {"eglGetProcAddress", (void *)e_get_proc_address}, {"eglReleaseThread", (void *)e_release_thread},
+    {"eglGetNativeClientBufferANDROID", (void *)e_native_client_buffer}, {"eglCreateImageKHR", (void *)e_create_image},
+    {"eglDestroyImageKHR", (void *)e_destroy_image}, {"glEGLImageTargetTexture2DOES", (void *)g_image_target_texture},
+    {"glBindTexture", (void *)g_bind_texture}, {"glTexParameteri", (void *)g_tex_parameteri},
+    {"glTexParameterf", (void *)g_tex_parameterf}, {"glTexParameteriv", (void *)g_tex_parameteriv},
+    {"glTexParameterfv", (void *)g_tex_parameterfv}, {"glShaderSource", (void *)g_shader_source},
+    {"AHardwareBuffer_fromHardwareBuffer", (void *)hb_from_java}, {"AHardwareBuffer_acquire", (void *)hb_acquire},
+    {"AHardwareBuffer_release", (void *)hb_release}, {"AHardwareBuffer_describe", (void *)hb_describe},
+    {"AHardwareBuffer_getId", (void *)hb_get_id},
     {"ANativeWindow_fromSurface", (void *)w_from_surface}, {"ANativeWindow_acquire", (void *)w_acquire},
     {"ANativeWindow_release", (void *)w_release}, {"ANativeWindow_getWidth", (void *)w_width},
     {"ANativeWindow_getHeight", (void *)w_height}, {"ANativeWindow_getFormat", (void *)w_format},
@@ -1289,7 +1567,8 @@ static void *override_lookup(const char *name) {
 
 void *nativegl_lookup(const char *name) {
   if (!strcmp(name, "eglGetCurrentContext")) return (void *)e_get_current_context;  // answers without a library too
-  if (is_egl(name) ? !nativegl_available() : strncmp(name, "ANativeWindow_", 14) || !helper) return NULL;
+  if (is_gl(name)) return nativegl_available() && helper ? override_lookup(name) : NULL;
+  if (is_egl(name) ? !nativegl_available() : (strncmp(name, "ANativeWindow_", 14) && strncmp(name, "AHardwareBuffer_", 16)) || !helper) return NULL;
   return override_lookup(name);
 }
 #endif

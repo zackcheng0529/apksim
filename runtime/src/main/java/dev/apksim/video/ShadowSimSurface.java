@@ -112,6 +112,20 @@ public class ShadowSimSurface extends ShadowNativeSurface {
     return canvas;
   }
 
+  /**
+   * On a reader whose pictures a GPU samples (a Flutter platform view's): into a picture of ours, which the reader then
+   * hands out with its pixels. HWUI's frame for such a reader would stay in Robolectric's queue, where no one reads it.
+   */
+  @Implementation
+  protected synchronized Canvas lockHardwareCanvas() {
+    ImageReader reader = lockedCanvas == null && real.isValid() ? ShadowSimImageReader.sampledReader(real) : null;
+    if (reader == null) return reflector(SurfaceReflector.class, real).lockHardwareCanvas();
+    lockedFrame = Bitmap.createBitmap(reader.getWidth(), reader.getHeight(), Bitmap.Config.ARGB_8888);
+    lockedReader = reader;
+    lockedCanvas = new Canvas(lockedFrame);
+    return lockedCanvas;
+  }
+
   @Implementation
   protected synchronized void unlockCanvasAndPost(Canvas canvas) {
     if (lockedCanvas == null) {
@@ -317,6 +331,9 @@ public class ShadowSimSurface extends ShadowNativeSurface {
 
     @Direct
     void unlockCanvasAndPost(Canvas canvas);
+
+    @Direct
+    Canvas lockHardwareCanvas();
 
     @Static
     @Direct

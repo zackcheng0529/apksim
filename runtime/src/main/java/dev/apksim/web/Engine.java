@@ -44,6 +44,8 @@ public final class Engine {
   private volatile BiConsumer<String, Map<String, Object>> browser = (m, p) -> { };
   private volatile boolean dead;
   final String version;
+  /** The browser's own pixels per CSS pixel: a layout snapshot's rectangles are in these. */
+  final float scale = android.content.res.Resources.getSystem().getDisplayMetrics().density;
 
   /** The browser's program, or null where there is none. */
   public static synchronized Path program() {
@@ -100,7 +102,10 @@ public final class Engine {
         "--disable-component-update", "--disable-sync", "--disable-default-apps", "--disable-breakpad", "--disable-crash-reporter",
         "--mute-audio", "--hide-scrollbars", "--use-mock-keychain", "--password-store=basic",
         "--disable-features=Translate,MediaRouter,OptimizationHints,AutofillServerCommunication,CertificateTransparencyComponentUpdater",
-        "--disk-cache-size=52428800"));
+        "--disk-cache-size=52428800",
+        // The pictures of a page come in the browser's own pixels, whatever a page's emulated density says: the
+        // display's density, so that a frame has the view's pixels.
+        "--force-device-scale-factor=" + scale));
     String proxyHost = System.getProperty("http.proxyHost", "");
     String proxyPort = System.getProperty("http.proxyPort", "");
     if (!proxyHost.isEmpty() && !proxyPort.isEmpty()) {

@@ -52,6 +52,31 @@ public class ShadowSimImageReader extends ShadowNativeImageReader {
     return r != null && r.getImageFormat() == RGBA_8888 && of(r) != null ? r : null;
   }
 
+  /**
+   * The reader behind [surface] if its pictures are for a GPU to sample (PRIVATE, as a Flutter engine's for a platform
+   * view): a canvas locked on it draws into a picture of ours, which the engine's external texture then shows
+   * (native/nativegl.c). Robolectric's native reader keeps such frames where nothing can read them.
+   */
+  public static ImageReader sampledReader(android.view.Surface surface) {
+    ImageReader r = FakeCamera.readerOf(surface);
+    return r != null && r.getImageFormat() == PRIVATE && of(r) != null ? r : null;
+  }
+
+  private static final java.util.Map<Object, FakeImage> FRAMES = java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+  private static final java.util.concurrent.atomic.AtomicLong FRAME_IDS = new java.util.concurrent.atomic.AtomicLong();
+
+  /** For AHardwareBuffer_fromHardwareBuffer: the frame's number, width and height, or null for a buffer that is not ours. */
+  public static long[] frameInfo(Object hardwareBuffer) {
+    FakeImage image = hardwareBuffer == null ? null : FRAMES.get(hardwareBuffer);
+    return image == null || image.buffer == null ? null : new long[] {image.id, image.getWidthOrZero(), image.getHeightOrZero()};
+  }
+
+  /** The frame's pixels, R, G, B, A, top row first. */
+  public static ByteBuffer framePixels(Object hardwareBuffer) {
+    FakeImage image = hardwareBuffer == null ? null : FRAMES.get(hardwareBuffer);
+    return image == null ? null : image.buffer;
+  }
+
   public static void postCanvas(ImageReader reader, Bitmap frame) {
     // A full queue or a close racing this post drops the new frame, just as for camera input.
     offer(reader, frame, System.nanoTime(), 0, true);
@@ -121,7 +146,14 @@ public class ShadowSimImageReader extends ShadowNativeImageReader {
         b.put(bytes).flip();
         image.planes = new Image.Plane[] {new FakePlane(b, 0, 0)};
       }
-      default -> image.planes = new Image.Plane[0];  // PRIVATE: opaque buffers, no planes, as on a device
+      default -> {
+        image.planes = new Image.Plane[0];  // PRIVATE: opaque buffers, no planes, as on a device
+        if (canvas) {  // what a GPU samples, through getHardwareBuffer
+          buffer = sized(buffer, w * h * 4);
+          copyCanvas(raw, buffer);
+          image.buffer = buffer;
+        }
+      }
     }
     ImageReader.OnImageAvailableListener listener;
     Executor executor;
@@ -362,6 +394,36 @@ public class ShadowSimImageReader extends ShadowNativeImageReader {
     ByteBuffer buffer;  // returned to the reader's pool on close
     boolean acquired;
     private boolean done;
+    final long id = FRAME_IDS.incrementAndGet();
+    private android.hardware.HardwareBuffer handle;
+
+    int getWidthOrZero() {
+      return width;
+    }
+
+    int getHeightOrZero() {
+      return height;
+    }
+
+    /**
+     * A handle for native code, which asks apksim for the pixels (AHardwareBuffer_fromHardwareBuffer): an object of the
+     * framework's class with no native buffer behind it, so closed as far as Java can tell, and of no use to Java.
+     */
+    @Override public android.hardware.HardwareBuffer getHardwareBuffer() {
+      throwISEIfImageIsInvalid();
+      if (buffer == null || (format != PRIVATE && format != RGBA_8888)) return null;
+      if (handle == null) {
+        try {
+          java.lang.reflect.Field f = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+          f.setAccessible(true);
+          handle = (android.hardware.HardwareBuffer) ((sun.misc.Unsafe) f.get(null)).allocateInstance(android.hardware.HardwareBuffer.class);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+          return null;
+        }
+        FRAMES.put(handle, this);
+      }
+      return handle;
+    }
 
     FakeImage(ShadowSimImageReader owner, int format, int width, int height, long timestamp) {
       this.owner = owner;

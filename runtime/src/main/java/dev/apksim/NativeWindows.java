@@ -44,6 +44,16 @@ final class NativeWindows {
     return root == null || BeamSandbox.ON ? null : java.nio.file.Path.of(root, "metal-sources").toString();
   }
 
+  /** A HardwareBuffer of an Image apksim made, for nativegl.c: {number, width, height}, or null for any other. */
+  static long[] frameInfo(Object hardwareBuffer) {
+    return dev.apksim.camera.ShadowSimImageReader.frameInfo(hardwareBuffer);
+  }
+
+  /** Its pixels: a direct buffer, R, G, B, A, top row first. */
+  static ByteBuffer framePixels(Object hardwareBuffer) {
+    return dev.apksim.camera.ShadowSimImageReader.framePixels(hardwareBuffer);
+  }
+
   /** Whether a Bitmap's bytes run B, G, R, A here: the order frames are posted in. */
   static boolean bgra() {
     return NativeBitmaps.bgra();

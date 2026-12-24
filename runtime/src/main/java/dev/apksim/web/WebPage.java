@@ -187,6 +187,11 @@ public final class WebPage {
     return ready() ? engine.ask(session, method, params, ms) : null;
   }
 
+  /** What a layout snapshot's rectangles are divided by to be CSS pixels. */
+  double snapshotScale() {
+    return engine == null ? 1 : engine.scale;
+  }
+
   float density() {
     return density;
   }

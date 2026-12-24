@@ -99,6 +99,7 @@ final class WebNodes extends AccessibilityNodeProvider {
       Map<String, Object> d = J.map(documents.get(0));
       double sx = J.num(d.get("scrollOffsetX"));
       double sy = J.num(d.get("scrollOffsetY"));
+      double zoom = page.snapshotScale();  // the rectangles are in the browser's pixels, the scroll offset in CSS pixels
       List<Object> backend = J.list(J.at(d, "nodes", "backendNodeId"));
       List<Object> attrs = J.list(J.at(d, "nodes", "attributes"));
       List<Object> index = J.list(J.at(d, "layout", "nodeIndex"));
@@ -108,7 +109,8 @@ final class WebNodes extends AccessibilityNodeProvider {
         if (n < 0 || n >= backend.size()) continue;
         List<Object> b = J.list(bounds.get(i));
         if (b.size() < 4) continue;
-        boxes.putIfAbsent((long) J.num(backend.get(n)), new double[] {J.num(b.get(0)) - sx, J.num(b.get(1)) - sy, J.num(b.get(2)), J.num(b.get(3))});
+        boxes.putIfAbsent((long) J.num(backend.get(n)),
+            new double[] {J.num(b.get(0)) / zoom - sx, J.num(b.get(1)) / zoom - sy, J.num(b.get(2)) / zoom, J.num(b.get(3)) / zoom});
       }
       for (int n = 0; n < attrs.size() && n < backend.size(); n++) {
         List<Object> a = J.list(attrs.get(n));
