@@ -264,6 +264,8 @@ Common options (each is listed with its values in the README, "Devices and launc
   --rec-window S, --rec-checkpoint S   seconds it keeps (120), between checkpoints (30; 0: when asked)
   rec view [FILE]               open a .apkrec or zipped failure bundle in the trace viewer (docs/trace-viewer.md)
   --no-network, --no-sandbox, --fresh, --debug PORT, --jvm OPTION
+  --network-allow HOST[:PORT][,HOST...]   the app reaches only these hosts (*.DOMAIN: the names under one), through a
+                                proxy outside its sandbox; every other host is refused and named in the log (macOS)
   --timeout SEC                 end the run with status 124 after SEC seconds; --anr-timeout N (default 5, 0 off): status 11
                                 with every thread's stack when the main thread does not answer for N s (docs/exit-statuses.md)
   --header "NAME: VALUE", --netrc   HTTP headers or ~/.netrc credentials for URL launches (Artifactory, private releases)
@@ -952,6 +954,9 @@ while [[ -z "${SERVE:-}" && $# -gt 1 ]]; do
       shift 2 ;;
     --start-activities) EXTRA+=("-Dapksim.startActivities=true"); shift ;;
     --no-network) NO_NET=1; shift ;;
+    # The app reaches only the named hosts, through a proxy outside its sandbox (dev.apksim.net.AllowProxy).
+    --network-allow) [[ -n "${2:-}" && "$2" != -* ]] || { echo "--network-allow takes HOST[:PORT][,HOST...] (*.DOMAIN for the names under one)" >&2; exit 2; }
+      NO_NET=1; NET_ALLOW="${NET_ALLOW:+$NET_ALLOW,}$2"; EXTRA+=("-Dapksim.netAllow=$2"); shift 2 ;;
     # Record and replay the app's HTTP(S), and network conditions (docs/network.md).
     --network)
       [[ "$2" == record || "$2" == replay ]] || { echo "--network takes record FILE or replay FILE" >&2; exit 2; }
@@ -1590,6 +1595,35 @@ if [[ -n "${APKSIM_BEAM_SANDBOX:-}" && -n "${APKSIM_BEAM_ENV:-}" ]]; then
 fi
 if [[ "$OS" != Darwin && -n "${NO_NET:-}" ]]; then
   echo "[apksim] --no-network is macOS-only; in a container use docker run --network none" >&2
+fi
+# --network-allow: the sandbox above leaves loopback only, and the one way out is this proxy, a process of its own
+# started here, outside the sandbox, so nothing the app does or is set to can widen the list. It ends when the
+# instance does: fd 9 is its standard input, held by this process and what it becomes. Fail closed: without the
+# sandbox and the loopback library there is no allow-list, and the launch stops.
+if [[ -n "${NET_ALLOW:-}" ]]; then
+  if [[ "$OS" != Darwin || ${#SANDBOX[@]} -eq 0 || "$PRELOAD" != *libloopback.dylib ]]; then
+    echo "apksim: --network-allow needs the macOS sandbox and work/runtime/libloopback.dylib (not with --no-sandbox); refusing to start without them" >&2
+    exit 2
+  fi
+  mkdir -p "$STATE/tmp/$$"
+  ALLOW_PORT_FILE="$STATE/tmp/$$/network-allow.port"; ALLOW_OFFLINE_FILE="$STATE/tmp/$$/network-allow.offline"
+  rm -f "$ALLOW_PORT_FILE" "$ALLOW_OFFLINE_FILE"
+  exec 9> >(exec "$JAVA" -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -Xmx64m -Xss256k -cp "$ROOT/work/apksim.jar" dev.apksim.net.AllowProxy \
+    --hosts "$NET_ALLOW" --port-file "$ALLOW_PORT_FILE" --offline-file "$ALLOW_OFFLINE_FILE" >&2 9>&-)
+  ALLOW_PORT=""
+  for _ in $(seq 1 100); do
+    [[ -s "$ALLOW_PORT_FILE" ]] && { ALLOW_PORT="$(cat "$ALLOW_PORT_FILE")"; break; }
+    sleep 0.1
+  done
+  [[ "$ALLOW_PORT" =~ ^[0-9]+$ ]] || { echo "apksim: the --network-allow proxy did not start; refusing to start without it" >&2; exit 2; }
+  [[ ${#ENVP[@]} -eq 0 ]] && ENVP=(/usr/bin/env)
+  # Native HTTP clients (Dart's among them) read these; the JVM's clients read the properties.
+  ENVP+=("http_proxy=http://127.0.0.1:$ALLOW_PORT" "https_proxy=http://127.0.0.1:$ALLOW_PORT" "HTTP_PROXY=http://127.0.0.1:$ALLOW_PORT"
+    "HTTPS_PROXY=http://127.0.0.1:$ALLOW_PORT" "no_proxy=localhost,127.0.0.1,::1" "NO_PROXY=localhost,127.0.0.1,::1")
+  EXTRA+=("-Dhttp.proxyHost=127.0.0.1" "-Dhttp.proxyPort=$ALLOW_PORT" "-Dhttps.proxyHost=127.0.0.1" "-Dhttps.proxyPort=$ALLOW_PORT"
+    "-Dhttp.nonProxyHosts=localhost|127.*|[::1]" "-Dapksim.netAllowOffline=$ALLOW_OFFLINE_FILE")
+  [[ -z "${APKSIM_SANDBOX_TEST:-}" ]] || ENVP+=("APKSIM_NET_ALLOW_OFFLINE_FILE=$ALLOW_OFFLINE_FILE")   # scripts/check-network-allow.sh
+  echo "[apksim] network-allow: only $NET_ALLOW, through 127.0.0.1:$ALLOW_PORT; every other host is refused" >&2
 fi
 if [[ -n "${APKSIM_SANDBOX_TEST:-}" ]]; then exec "${SANDBOX[@]+"${SANDBOX[@]}"}" "${ENVP[@]+"${ENVP[@]}"}" /bin/sh -c "$APKSIM_SANDBOX_TEST"; fi
 # Cold launches, standbys and test runs stop at C1: after B2 framework flattening, C1 keeps the same 120 fps on flings

@@ -603,10 +603,31 @@ public final class Net {
     return n;
   }
 
+  /**
+   * {@code --network-allow}: the allow-list proxy runs outside this process and its sandbox (AllowProxy), and the
+   * app's native code reaches it over loopback, which offline never touches. So offline is told to it through a file
+   * it watches: there while offline, gone when back.
+   */
+  private static void allowGate(boolean offline) {
+    String f = System.getProperty("apksim.netAllowOffline");
+    if (f == null) return;
+    try {
+      java.nio.file.Path p = java.nio.file.Path.of(f);
+      if (offline) {
+        if (!java.nio.file.Files.exists(p)) java.nio.file.Files.createFile(p);
+      } else {
+        java.nio.file.Files.deleteIfExists(p);
+      }
+    } catch (java.io.IOException e) {
+      log("network-allow: could not " + (offline ? "close" : "open") + " the proxy for offline (" + e + ")");
+    }
+  }
+
   private static void apply(Conditions c) {
     Conditions before = conditions;
     boolean was = before.offline();
     conditions = c;
+    allowGate(c.offline());
     if (c.offline()) {
       NetEngine e = engine;
       if (e != null) e.closeAll();

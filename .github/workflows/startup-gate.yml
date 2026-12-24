@@ -132,6 +132,9 @@ jobs:
           ANDROID_SDK_ROOT: ''
           APKSIM_LIBS_READY: ${{ steps.libs.outputs.cache-hit }}
         run: scripts/setup.sh --no-train
+      # After the build: the check runs this commit's launcher, proxy and loopback library.
+      - name: Network allow-list (only the named hosts, through the proxy outside the sandbox)
+        run: scripts/check-network-allow.sh
       - name: Package this commit
         env:
           APKSIM_PACKAGE_DIR_ONLY: '1'

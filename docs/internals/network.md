@@ -219,3 +219,33 @@ restarted later keeps recorded networking only for `replayNetwork=recorded`.
   127.0.0.1 and refused at the Mac's network address, and binds every address without the library. Not done: Linux
   (`--no-network` is Mac only), an instance started with `--no-sandbox` (no library is loaded), and `--control-bind`
   with `--no-network`, which now ends on loopback too.
+
+## Allow-list: `--network-allow`
+
+`--network-allow HOST[:PORT][,HOST...]` (repeatable; `*.DOMAIN` for the names under a domain, not the domain itself; a
+host without a port means 443 and 80) is for an app that must reach one server and must not reach another, whatever
+the app is set to: a build whose fresh install points at its production server, tested against staging.
+
+- What it is: `--no-network`'s sandbox (loopback only, with `libloopback`), plus one way out, `dev.apksim.net.AllowProxy`:
+  a process of its own that the launcher starts before `sandbox-exec`, so outside the sandbox. It listens on a port of
+  127.0.0.1, tunnels CONNECT and forwards plain HTTP (one host per connection) to the listed hosts, and answers 403 for
+  any other. It decrypts nothing. The app cannot change the list: it is the proxy's argument, and the proxy is not in the
+  app's process.
+- How traffic gets there: native clients through `http_proxy`/`https_proxy` (both cases; Dart's `HttpClient` reads them,
+  so a Flutter app's calls go this way), the JVM's through `http.proxyHost`/`https.proxyHost` (OkHttp and
+  HttpURLConnection take the default ProxySelector). A client that ignores both connects directly and the sandbox
+  refuses it: the mode fails closed. Loopback names are not proxied (`no_proxy`).
+- The log: the first decision per host and port, `[apksim] network-allow: allowed HOST:PORT` or `refused HOST:PORT`, on
+  the instance's stderr. Names are matched as written: an address is refused unless listed.
+- Offline: `network offline` and airplane mode stop the JVM's and the natives' own connects, but the proxy is reached
+  over loopback, which offline never touches. So `Net.apply` keeps a file (`-Dapksim.netAllowOffline`, under the
+  instance's scratch folder) there while offline; the proxy refuses everything while it exists and closes open tunnels.
+- Lifetime: the proxy's standard input is fd 9 of the launcher, inherited by the JVM; it ends when that closes.
+- The launch is cold (a standby's sandbox and environment are fixed), stops with status 2 without the sandbox or the
+  loopback library (`--no-sandbox`, Linux), and for a list that is not host names.
+- Checked: `scripts/check-network-allow.sh` (24 assertions from inside the sandbox, servers made by the script; fails on
+  a launcher without the option). By hand: two Flutter apps whose fresh installs call their production API had that call
+  refused and logged with nothing forwarded, Firebase's and a push service's Java calls too.
+- Not done: UDP and QUIC (refused, as everything direct); a per-port loopback list (any local port is reachable, as
+  under `--no-network`, so a forwarder already listening on the Mac is a way out); this Mac's own addresses beyond
+  loopback, which the sandbox's `localhost` filter also lets through; Linux.

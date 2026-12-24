@@ -1710,6 +1710,20 @@ final class AdbShell {
         if (r.size() == 1 && r.get(0).equals("status")) return reply(control("network", "wifi"), true);
         return usage("cmd wifi set-wifi-enabled enabled|disabled | cmd wifi status");
       }
+      case "connectivity" -> {
+        // cmd connectivity airplane-mode [enable|disable]: `network offline|online`, which is what airplane mode is
+        // here (Net.airplane); with no word it says which, as a device does.
+        if (!r.isEmpty() && r.get(0).equals("airplane-mode")) {
+          if (r.size() == 1) {
+            print(dev.apksim.net.Net.airplane() ? "enabled\n" : "disabled\n");
+            return 0;
+          }
+          if (r.size() == 2 && r.get(1).matches("enable|disable")) {
+            return reply(control("network", r.get(1).equals("enable") ? "offline" : "online"), false);
+          }
+        }
+        return usage("cmd connectivity airplane-mode [enable|disable]");
+      }
       case "phone" -> {
         // cmd phone data enable|disable (Radios' mobile data).
         if (r.size() == 2 && r.get(0).equals("data") && r.get(1).matches("enable|disable")) {
@@ -1751,7 +1765,7 @@ final class AdbShell {
     String service = a.isEmpty() ? "" : a.get(0);
     switch (service) {
       case "-l" -> {
-        print("Currently running services:\n  activity\n  alarm\n  bluetooth_manager\n  jobscheduler\n  notification\n  package\n  window\n");
+        print("Currently running services:\n  activity\n  alarm\n  bluetooth_manager\n  connectivity\n  jobscheduler\n  notification\n  package\n  window\n");
         return 0;
       }
       case "activity", "a" -> {
@@ -1786,6 +1800,11 @@ final class AdbShell {
       }
       case "notification" -> {
         print(onMain(() -> Dumpsys.notifications(app(), pkg())));
+        return 0;
+      }
+      case "connectivity" -> {
+        // The line scripts wait on after switching airplane mode: a network id, or none.
+        print("Active default network: " + (dev.apksim.net.Net.offline() ? "none" : "100") + "\n");
         return 0;
       }
       case "bluetooth_manager" -> {
