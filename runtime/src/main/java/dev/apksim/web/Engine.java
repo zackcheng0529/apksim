@@ -91,6 +91,11 @@ public final class Engine {
     if (program == null) throw new IOException("no web engine");
     File profile = profile(dataDir);
     Files.createDirectories(profile.toPath());
+    File mark = new File(profile, "empty-storage");  // WebStorage.deleteAllData of the run before (WebPage.clearStorage)
+    if (mark.exists()) {
+      WebPage.emptyStorageFiles(dataDir);
+      mark.delete();
+    }
     List<String> cmd = new ArrayList<>(List.of("/bin/sh", "-c",
         // The pipe is the browser's descriptors 3 and 4; its own output goes nowhere, or a line of it would be read
         // as protocol.
@@ -108,7 +113,9 @@ public final class Engine {
         "--force-device-scale-factor=" + scale));
     String proxyHost = System.getProperty("http.proxyHost", "");
     String proxyPort = System.getProperty("http.proxyPort", "");
-    if (!proxyHost.isEmpty() && !proxyPort.isEmpty()) {
+    // (apksim.web.direct is for scripts/check-web-engine.py: a browser told of no proxy, to show that under
+    // --network-allow the sandbox is what refuses, not the browser's own setting.)
+    if (!proxyHost.isEmpty() && !proxyPort.isEmpty() && !Boolean.getBoolean("apksim.web.direct")) {
       // Loopback through it as well: a page gets to a port of the Mac only if the list names it.
       cmd.add("--proxy-server=http://" + proxyHost + ":" + proxyPort);
       cmd.add("--proxy-bypass-list=<-loopback>");
@@ -151,7 +158,7 @@ public final class Engine {
     version = v.contains("/") ? v.substring(v.indexOf('/') + 1) : v;
     if (!Boolean.getBoolean("apksim.quiet")) {
       System.err.println("[apksim] web engine: Chromium " + version + ", pid " + process.pid()
-          + (proxyPort.isEmpty() ? "" : ", through the allow-list proxy"));
+          + (proxyPort.isEmpty() || Boolean.getBoolean("apksim.web.direct") ? "" : ", through the allow-list proxy"));
     }
   }
 

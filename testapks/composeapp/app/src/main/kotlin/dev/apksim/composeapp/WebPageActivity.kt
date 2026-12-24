@@ -22,9 +22,11 @@ import android.widget.TextView
 class WebPageActivity : Activity() {
     private val heard = ArrayList<String>()
     private lateinit var status: TextView
+    private lateinit var web: WebView
 
     private fun say(line: String) {
         heard += line
+        android.util.Log.i("webpage", line)
         status.text = heard.takeLast(12).joinToString("\n")
     }
 
@@ -32,11 +34,17 @@ class WebPageActivity : Activity() {
         super.onCreate(savedInstanceState)
         val main = Handler(Looper.getMainLooper())
         status = TextView(this).apply { textSize = 11f; contentDescription = null }
-        val web = WebView(this)
+        if (intent?.data?.getQueryParameter("clear") != null) {
+            android.webkit.CookieManager.getInstance().removeAllCookies(null)
+            android.webkit.WebStorage.getInstance().deleteAllData()
+            say("cleared")
+        }
+        web = WebView(this)
         web.settings.javaScriptEnabled = true
         web.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) = say("started $url")
-            override fun onPageFinished(view: WebView, url: String) = say("finished $url")
+            override fun onPageFinished(view: WebView, url: String) =
+                say("finished $url cookie=${android.webkit.CookieManager.getInstance().getCookie(url)} back=${view.canGoBack()}")
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) =
                 say("error ${error.errorCode} main=${request.isForMainFrame} ${request.url}")
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -65,6 +73,16 @@ class WebPageActivity : Activity() {
         if (url != null) web.loadUrl(url) else say("no url")
         if (intent?.data?.getQueryParameter("eval") != null) {
             main.postDelayed({ web.evaluateJavascript(intent.data!!.getQueryParameter("eval")!!) { say("evaluated $it") } }, 2500)
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (web.canGoBack()) {
+            say("going back")
+            web.goBack()
+        } else {
+            super.onBackPressed()
         }
     }
 }

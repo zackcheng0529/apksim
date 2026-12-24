@@ -62,6 +62,9 @@ public final class WebPage {
   }
 
   private static final Handler MAIN = new Handler(Looper.getMainLooper());
+  /** The pages there are (weakly: an app may drop a WebView without destroying it). */
+  private static final java.util.Set<WebPage> PAGES =
+      java.util.Collections.synchronizedSet(java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>()));
   private static final String HOST = "__apksimHost";
   /** In every document: tells which element has the focus (the keyboard's cue) and the title as it changes. */
   private static final String HOST_JS = """
@@ -102,6 +105,7 @@ public final class WebPage {
   private int historyIndex;
   private int historyLength;
   private long ownNavigationUntil;
+  private String metricsSent;
   private Map<String, String> extraHeaders;
   private String mainRequest;
   private String failedUrl;
@@ -118,6 +122,7 @@ public final class WebPage {
     this.density = view.getResources().getDisplayMetrics().density;
     this.nodes = new WebNodes(view, this);
     view.setWillNotDraw(false);  // a view group draws nothing of its own; the device's provider says this too
+    PAGES.add(this);
   }
 
   // ------------------------------------------------------------------ the tab
@@ -139,6 +144,7 @@ public final class WebPage {
       System.err.println("[apksim] web engine: no page for a WebView: " + e);
       return false;
     }
+    metricsSent = null;
     engine.listen(session, this::event);
     send("Page.enable", J.obj());
     send("Runtime.enable", J.obj());
@@ -175,8 +181,14 @@ public final class WebPage {
     int w = width > 0 ? width : view.getWidth();
     int h = height > 0 ? height : view.getHeight();
     if (session == null || w <= 0 || h <= 0) return;
+    // Without WebSettings.setUseWideViewPort a device lays every page out at the view's width and reads no viewport
+    // tag: a desktop browser's rule, which is "mobile" off here.
+    boolean wide = owner.settings() != null && owner.settings().getUseWideViewPort();
+    String sent = w + "x" + h + (wide ? " wide" : "");
+    if (sent.equals(metricsSent)) return;
+    metricsSent = sent;
     send("Emulation.setDeviceMetricsOverride", J.obj("width", Math.round(w / density), "height", Math.round(h / density),
-        "deviceScaleFactor", density, "mobile", true));
+        "deviceScaleFactor", density, "mobile", wide));
   }
 
   private void send(String method, Map<String, Object> params) {
@@ -204,8 +216,19 @@ public final class WebPage {
       evaluate(Uri.decode(address.substring("javascript:".length())), null);
       return;
     }
+    if (address.regionMatches(true, 0, "file:", 0, 5)) {
+      // A device's file addresses are the app's own folders and its APK's assets, neither of which the browser sees
+      // under that name; and no page gets to read the Mac's files.
+      System.err.println("[apksim] known gap: WebView.loadUrl of a file: address is refused (web-engine.md)");
+      WebViewClient client = owner.client();
+      if (client != null) {
+        MAIN.post(() -> client.onReceivedError(view, request(address, "GET", Map.of(), true, false), error("net::ERR_ACCESS_DENIED")));
+      }
+      return;
+    }
     if (!ready()) return;
     beforeNavigation();
+    metrics();
     extraHeaders = headers == null || headers.isEmpty() ? null : new LinkedHashMap<>(headers);
     originalUrl = address;
     progress(10);
@@ -266,11 +289,27 @@ public final class WebPage {
   }
 
   public boolean canGoBack() {
-    return historyIndex > 0;
+    return historyNow()[0] > 0;
   }
 
   public boolean canGoForward() {
-    return historyIndex < historyLength - 1;
+    int[] h = historyNow();
+    return h[0] < h[1] - 1;
+  }
+
+  /**
+   * Where the page is in its history and how long that is, asked now (an app asks in onPageFinished, or as Back is
+   * pressed); the tab's own first entry, the blank page it was made with, is not the app's and is not counted.
+   */
+  private int[] historyNow() {
+    if (session == null || engine == null || engine.dead()) return new int[] {0, 0};
+    Map<String, Object> h = engine.ask(session, "Page.getNavigationHistory", J.obj(), 2000);
+    if (h == null) return new int[] {historyIndex, historyLength};
+    List<Object> entries = J.list(h.get("entries"));
+    int base = !entries.isEmpty() && "about:blank".equals(J.str(J.map(entries.get(0)).get("url"))) ? 1 : 0;
+    historyIndex = Math.max(0, J.integer(h.get("currentIndex")) - base);
+    historyLength = Math.max(0, entries.size() - base);
+    return new int[] {historyIndex, historyLength};
   }
 
   public void goBackOrForward(int steps) {
@@ -279,17 +318,15 @@ public final class WebPage {
     if (h == null) return;
     List<Object> entries = J.list(h.get("entries"));
     int to = J.integer(h.get("currentIndex")) + steps;
-    if (to < 0 || to >= entries.size()) return;
+    int base = !entries.isEmpty() && "about:blank".equals(J.str(J.map(entries.get(0)).get("url"))) ? 1 : 0;
+    if (to < base || to >= entries.size()) return;
     ownNavigationUntil = SystemClock.uptimeMillis() + 5000;
     send("Page.navigateToHistoryEntry", J.obj("entryId", J.map(entries.get(to)).get("id")));
   }
 
   private void history() {
     if (session == null) return;
-    engine.call(session, "Page.getNavigationHistory", J.obj()).thenAccept(h -> MAIN.post(() -> {
-      historyIndex = J.integer(h.get("currentIndex"));
-      historyLength = J.list(h.get("entries")).size();
-    }));
+    // (Kept for callers that only mark a change: the numbers are asked for when an app wants them, historyNow.)
   }
 
   public String url() {
@@ -424,8 +461,16 @@ public final class WebPage {
       }
       case "Fetch.requestPaused" -> {
         boolean main = target.equals(J.str(p.get("frameId")));
-        if (!main) engine.call(session, "Fetch.continueRequest", J.obj("requestId", p.get("requestId")));
-        else MAIN.post(() -> paused(p));
+        Runnable go = main ? () -> MAIN.post(() -> paused(p))
+            : () -> engine.call(session, "Fetch.continueRequest", J.obj("requestId", p.get("requestId")));
+        // WebStorage.deleteAllData: an origin's storage goes before the first document from it since then.
+        String origin = origin(J.str(J.at(p, "request", "url")));
+        java.util.Set<String> emptied = emptiedSince;
+        if (emptied != null && origin != null && emptied.add(origin)) {
+          engine.call(session, "Storage.clearDataForOrigin", J.obj("origin", origin, "storageTypes", STORAGE)).whenComplete((r, e) -> go.run());
+        } else {
+          go.run();
+        }
       }
       case "Page.frameNavigated", "Page.navigatedWithinDocument", "Page.domContentEventFired", "Page.loadEventFired",
           "Network.requestWillBeSent", "Network.loadingFailed", "Network.responseReceived", "Runtime.bindingCalled",
@@ -547,6 +592,7 @@ public final class WebPage {
   }
 
   private void progress(int value) {
+    if (value == progress && value != 10) return;
     progress = value;
     WebChromeClient chrome = owner.chrome();
     if (chrome != null) chrome.onProgressChanged(view, value);
@@ -556,7 +602,7 @@ public final class WebPage {
   private void paused(Map<String, Object> p) {
     if (destroyed || session == null) return;
     Map<String, Object> r = J.map(p.get("request"));
-    String address = J.str(r.get("url"));
+    String address = J.str(r.get("url")) + J.str(r.get("urlFragment"));
     boolean own = SystemClock.uptimeMillis() < ownNavigationUntil && p.get("redirectedRequestId") == null;
     WebViewClient client = owner.client();
     if (own) {
@@ -910,6 +956,7 @@ public final class WebPage {
   public void destroy() {
     if (destroyed) return;
     destroyed = true;
+    PAGES.remove(this);
     if (session != null && engine != null) {
       engine.forget(session);
       engine.call(null, "Target.closeTarget", J.obj("targetId", target));
@@ -935,24 +982,46 @@ public final class WebPage {
   }
 
   /** Removes what pages stored (local and session storage, databases, caches), for every site. */
+  private static final String STORAGE = "local_storage,session_storage,indexeddb,websql,service_workers,cache_storage,file_systems";
+  /** The origins emptied since the last WebStorage.deleteAllData of this run; null before the first. */
+  private static volatile java.util.Set<String> emptiedSince;
+
+  private static String origin(String address) {
+    if (address == null || !address.startsWith("http")) return null;
+    Uri u = Uri.parse(address);
+    return u.getAuthority() == null ? null : u.getScheme() + "://" + u.getAuthority();
+  }
+
   public static void clearStorage(java.io.File dataDir) {
     Engine e = Engine.ifRunning();
     if (e != null) {
-      // Per origin in the protocol: the page's own storage is cleared through each open page, the rest from the files
-      // at the next start.
-      e.call(null, "Storage.clearDataForOrigin", J.obj("origin", "*",
-          "storageTypes", "local_storage,session_storage,indexeddb,websql,service_workers,cache_storage,file_systems"));
-      e.call(null, "Target.getTargets", J.obj()).thenAccept(r -> {
-        for (Object t : J.list(r.get("targetInfos"))) {
-          String at = J.str(J.map(t).get("url"));
-          if (!at.startsWith("http")) continue;
-          Uri u = Uri.parse(at);
-          e.call(null, "Storage.clearDataForOrigin", J.obj("origin", u.getScheme() + "://" + u.getAuthority(),
-              "storageTypes", "local_storage,session_storage,indexeddb,websql,service_workers,cache_storage,file_systems"));
+      // The protocol empties one origin at a time, through a page: the open pages' origins now, any other before its
+      // next document is asked for (Fetch.requestPaused), and what this run never visits from the files at the next
+      // start of the browser (the mark).
+      java.util.Set<String> emptied = java.util.concurrent.ConcurrentHashMap.newKeySet();
+      emptiedSince = emptied;
+      try {
+        new java.io.File(Engine.profile(dataDir), "empty-storage").createNewFile();
+      } catch (java.io.IOException ignored) {
+        // the profile's folder is gone: so is the storage
+      }
+      List<WebPage> pages;
+      synchronized (PAGES) {
+        pages = new ArrayList<>(PAGES);
+      }
+      for (WebPage page : pages) {
+        String origin = origin(page.url);
+        if (page.session != null && origin != null && emptied.add(origin)) {
+          e.call(page.session, "Storage.clearDataForOrigin", J.obj("origin", origin, "storageTypes", STORAGE));
         }
-      });
+      }
       return;
     }
+    emptyStorageFiles(dataDir);
+  }
+
+  /** The profile's storage folders, with no browser running. */
+  static void emptyStorageFiles(java.io.File dataDir) {
     java.io.File profile = new java.io.File(Engine.profile(dataDir), "Default");
     for (String name : new String[] {"Local Storage", "Session Storage", "IndexedDB", "Service Worker", "databases", "File System"}) {
       deleteTree(new java.io.File(profile, name));
