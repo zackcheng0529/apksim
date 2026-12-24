@@ -16,6 +16,7 @@ T="$(cd "$(mktemp -d)" && pwd -P)"
 free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
 PORT=$(free_port); ADB_PORT=$(free_port); ADB_SERVER=$(free_port)
 export ANDROID_ADB_SERVER_PORT=$ADB_SERVER  # a server of this check's own: a developer's devices stay as they are
+export ADB_MDNS=0  # no device discovery: a server that looks for devices on the network was seen to end and start again mid-check
 S="localhost:$ADB_PORT"
 drive() { python3 scripts/drive.py "$PORT" "$@"; }
 trap 'APKSIM_DRIVE_TRIES=1 drive quit >/dev/null 2>&1; "$ADB" kill-server >/dev/null 2>&1; rm -rf "$T"' EXIT
@@ -35,6 +36,7 @@ png(sys.argv[1] + "/older.png", 40, (200, 30, 30))
 png(sys.argv[1] + "/newer.png", 80, (30, 30, 200))
 PY
 NEWER=$(wc -c < "$T/newer.png" | tr -d ' ')
+NEWER_SHA=$(shasum -a 256 "$T/newer.png" | cut -d' ' -f1)
 
 APKSIM_HOME="$T/state" APKSIM_STANDBY=0 ./apksim --headless --control "$PORT" --adb "$ADB_PORT" "$APK" > "$T/log.txt" 2>&1 &
 for _ in $(seq 1 240); do APKSIM_DRIVE_TRIES=1 drive ping 2>/dev/null | grep -q pong && break; sleep 0.25; done
@@ -83,7 +85,7 @@ check "uiautomator dump has both pictures as tiles" "$at" "2 "
 read -r _ x y <<< "$at"
 sh input tap "${x:-0}" "${y:-0}" >/dev/null
 out="$(drive 'wait 1500' nodes)"
-check "a tap on the first tile picks the newest picture" "$out" "photo: $NEWER bytes"
+check "a tap on the first tile picks the newest picture, byte for byte" "$out" "photo: $NEWER bytes, sha256 $NEWER_SHA"
 checknot "and the picker is gone" "$out" "Photo taken on"
 drive back 'wait 500' >/dev/null
 

@@ -17,13 +17,16 @@ import androidx.compose.ui.unit.dp
 
 /**
  * apksim://pick-photo asks the system's photo picker for one picture, as an app's "upload a photo" does, and shows
- * what came back: the picture's size in bytes, or "cancelled".
+ * what came back: the picture's size in bytes and the SHA-256 of them, or "cancelled".
  */
 class PhotoPickActivity : androidx.activity.ComponentActivity() {
   private var photo by mutableStateOf("waiting")
 
   private val pick = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-    photo = if (uri == null) "cancelled" else "${contentResolver.openInputStream(uri)!!.use { it.readBytes().size }} bytes"
+    photo = if (uri == null) "cancelled" else contentResolver.openInputStream(uri)!!.use { it.readBytes() }.let { bytes ->
+      val sha = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+      "${bytes.size} bytes, sha256 $sha"
+    }
   }
 
   override fun onCreate(savedInstanceState: android.os.Bundle?) {
