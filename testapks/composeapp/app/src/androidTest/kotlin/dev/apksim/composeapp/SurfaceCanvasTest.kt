@@ -56,6 +56,48 @@ class SurfaceCanvasTest {
     }
   }
 
+  /**
+   * What Flutter does for a platform view (a WebView, a map): the view is drawn with a hardware canvas into the
+   * Surface of an ImageReader made by its builder (PRIVATE format, GPU usage), and the listener takes the newest
+   * frame with acquireLatestImage. That call must come back, with a frame or without, each time.
+   */
+  @Test fun latestImageOfAHardwareCanvasFrameComesBack() {
+    assumeTrue(Build.VERSION.SDK_INT >= 33)
+    val failures = ArrayList<String>()
+    for (hardware in listOf(false, true)) {
+      for (private in listOf(false, true)) {
+        if (private && !hardware) continue // a buffer for the GPU only has no software canvas
+        val what = (if (hardware) "hardware" else "software") + " canvas, " + (if (private) "PRIVATE" else "RGBA_8888")
+        val reader = if (private) {
+          ImageReader.Builder(64, 48).setMaxImages(5).setImageFormat(android.graphics.ImageFormat.PRIVATE)
+            .setUsage(android.hardware.HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE).build()
+        } else {
+          ImageReader.newInstance(64, 48, PixelFormat.RGBA_8888, 5)
+        }
+        try {
+          reader.use {
+            val surface = reader.surface
+            repeat(3) { round ->
+              val canvas = if (hardware) surface.lockHardwareCanvas() else surface.lockCanvas(null)
+              canvas.drawColor(Color.RED)
+              surface.unlockCanvasAndPost(canvas)
+              val call = FutureTask { reader.acquireLatestImage()?.close() }
+              Thread(call, "acquire-latest").apply { isDaemon = true }.start()
+              try {
+                call.get(5, TimeUnit.SECONDS)
+              } catch (e: java.util.concurrent.TimeoutException) {
+                throw AssertionError("acquireLatestImage did not come back (frame ${round + 1})")
+              }
+            }
+          }
+        } catch (e: Throwable) {
+          failures += "$what: $e"
+        }
+      }
+    }
+    assertTrue(failures.joinToString("; "), failures.isEmpty())
+  }
+
   @Test fun fullImageReaderDropsNewCanvasFramesAndAcceptsMoreAfterImageClose() {
     // A physical producer can block waiting for a free buffer. This checks the simulator's drop policy.
     assumeTrue(Build.FINGERPRINT == "robolectric")

@@ -332,7 +332,7 @@ onCaptureSequenceCompleted/Aborted as sequences end. Timestamps are SystemClock.
 increasing (the simulated clock may stand still in a test run): CameraX pairs Images with results by timestamp.
 Targets: an ImageReader's Surface (Robolectric's native Surface shadow names its reader) gets an Image from
 `ShadowSimImageReader` (a subclass of Robolectric's native ImageReader shadow; readers fed by neither the camera nor the software
-Canvas fallback, including HWUI's, stay on Robolectric's native path): YUV_420_888 as a device's NV21-backed planes (Y, then U and V views of one interleaved
+Canvas fallback, including HWUI's, stay on Robolectric's native path, where `acquireLatestImage` is walked here over at most maxImages frames: the native queue hands a frame out for as long as it is asked, so ImageReader's own loop never ended and a Flutter platform view, a WebView for one, stopped the main thread; `SurfaceCanvasTest.latestImageOfAHardwareCanvasFrameComesBack`): YUV_420_888 as a device's NV21-backed planes (Y, then U and V views of one interleaved
 buffer, pixel stride 2, direct ByteBuffers for native readers), JPEG, RGBA_8888, or PRIVATE without planes, under the
 reader's maxImages (a frame with no free buffer is dropped, as the camera stalls on a device). A TextureView's or
 SurfaceView's Surface gets a picture through `VideoSurfaces`, as video does. Orientation follows the device: an

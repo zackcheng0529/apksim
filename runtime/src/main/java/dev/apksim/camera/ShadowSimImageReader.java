@@ -249,7 +249,7 @@ public class ShadowSimImageReader extends ShadowNativeImageReader {
   @Implementation
   protected Image acquireLatestImage() {
     synchronized (lock) {
-      if (!fed) return reflector(ImageReaderReflector.class, reader).acquireLatestImage();
+      if (!fed) return latestOfNative();
       FakeImage image = next();
       if (image == null) return null;
       // As ImageReader does: keep acquiring, closing the one before, until the queue is empty.
@@ -259,6 +259,29 @@ public class ShadowSimImageReader extends ShadowNativeImageReader {
       }
       return image;
     }
+  }
+
+  /**
+   * The newest frame of a reader the native runtime feeds (a canvas posted to its Surface). ImageReader's own
+   * acquireLatestImage takes frames until none is left, and this runtime's queue hands one out for as long as it is
+   * asked: the loop never ended, on the main thread, for every Flutter platform view (a WebView, a map), whose
+   * listener calls it per frame. So the same walk here, over at most as many frames as the reader holds.
+   */
+  private Image latestOfNative() {
+    ImageReaderReflector real = reflector(ImageReaderReflector.class, reader);
+    Image image = real.acquireNextImage();
+    for (int i = 1; image != null && i < reader.getMaxImages(); i++) {
+      Image next;
+      try {
+        next = real.acquireNextImage();
+      } catch (IllegalStateException full) {
+        break;
+      }
+      if (next == null) break;
+      image.close();
+      image = next;
+    }
+    return image;
   }
 
   private FakeImage next() {
