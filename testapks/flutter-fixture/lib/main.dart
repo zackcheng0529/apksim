@@ -31,6 +31,7 @@ final List<Page> pages = [
   (name: 'channels', band: const Color(0xFF6D4C41), build: (_) => const ChannelsPage()),
   (name: 'platformview', band: const Color(0xFF00ACC1), build: (_) => const PlatformViewPage(hybrid: false)),
   (name: 'hybridview', band: const Color(0xFF7CB342), build: (_) => const PlatformViewPage(hybrid: true)),
+  (name: 'webview', band: const Color(0xFF5D4037), build: (_) => const WebViewPage()),
   (name: 'texture', band: const Color(0xFFD81B60), build: (a) => TexturePage(kind: a['kind'] ?? 'surfacetexture')),
   (name: 'semantics', band: const Color(0xFF8E24AA), build: (_) => const SemanticsPage()),
   (name: 'images', band: const Color(0xFF1E88E5), build: (_) => const ImagesPage()),

@@ -156,6 +156,48 @@ class PlatformViewPage extends StatelessWidget {
   }
 }
 
+/// An android.webkit.WebView as the webview_flutter package shows one: a platform view drawn into a texture, with
+/// hybrid composition as the fallback. Kotlin loads a page of its own (no network) and says what its clients hear.
+class WebViewPage extends StatelessWidget {
+  const WebViewPage({super.key});
+  static const type = 'fixture/webview';
+
+  @override
+  Widget build(BuildContext context) {
+    final gestures = <Factory<OneSequenceGestureRecognizer>>{Factory(EagerGestureRecognizer.new)};
+    return Column(
+      children: [
+        const Padding(padding: EdgeInsets.all(8), child: Text('Flutter above the page')),
+        Expanded(
+          child: Spot(
+            'webview',
+            child: PlatformViewLink(
+              viewType: type,
+              surfaceFactory: (_, controller) => AndroidViewSurface(
+                controller: controller as AndroidViewController,
+                gestureRecognizers: gestures,
+                hitTestBehavior: PlatformViewHitTestBehavior.opaque,
+              ),
+              onCreatePlatformView: (p) =>
+                  PlatformViewsService.initSurfaceAndroidView(
+                      id: p.id,
+                      viewType: type,
+                      layoutDirection: TextDirection.ltr,
+                      creationParams: const {'route': 'webview'},
+                      creationParamsCodec: const StandardMessageCodec(),
+                      onFocus: () => p.onFocusChanged(true),
+                    )
+                    ..addOnPlatformViewCreatedListener(p.onPlatformViewCreated)
+                    ..addOnPlatformViewCreatedListener((id) => say('webview', 'created', id))
+                    ..create(),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 /// A 300x200 dp external texture that Kotlin draws into: left half and right half flat, a bar that moves every frame.
 class TexturePage extends StatefulWidget {
   const TexturePage({super.key, required this.kind});

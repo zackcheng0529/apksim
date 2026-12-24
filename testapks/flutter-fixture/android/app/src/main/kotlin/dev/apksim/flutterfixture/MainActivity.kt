@@ -1,5 +1,6 @@
 package dev.apksim.flutterfixture
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Paint
@@ -10,6 +11,10 @@ import android.view.Gravity
 import android.view.Surface
 import android.view.View
 import android.view.inputmethod.InputMethodManager
+import android.webkit.JavascriptInterface
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.TextView
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.android.RenderMode
@@ -41,6 +46,7 @@ open class MainActivity : FlutterActivity() {
         }
         EventChannel(messenger, "fixture/ticks").setStreamHandler(Ticks(main))
         flutterEngine.platformViewsController.registry.registerViewFactory("fixture/textview", TextViews)
+        flutterEngine.platformViewsController.registry.registerViewFactory("fixture/webview", WebViews)
     }
 
     private fun onCall(engine: FlutterEngine, calls: MethodChannel, call: MethodCall, result: MethodChannel.Result) {
@@ -118,6 +124,48 @@ private object TextViews : PlatformViewFactory(StandardMessageCodec.INSTANCE) {
         return object : PlatformView {
             override fun getView(): View = text
             override fun dispose() { Log.i(TAG, "fixture-kt ${params["route"]} disposed") }
+        }
+    }
+}
+
+/** A WebView with a page of its own: a heading, a button that calls the app, a field, a checkbox and a link. */
+private object WebViews : PlatformViewFactory(StandardMessageCodec.INSTANCE) {
+    private const val PAGE = """<!doctype html><html><head><title>Fixture page</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body style="background:#FFE082;margin:0;padding:16px;font:16px sans-serif">
+<h1>Web heading</h1>
+<button aria-label="Web button" style="font-size:20px;padding:12px"
+  onclick="document.getElementById('out').textContent='clicked'; Host.say('button')">Press</button>
+<p><input id="code" placeholder="Web field" style="font-size:20px"></p>
+<p><input type="password" id="pw" placeholder="Web password" style="font-size:20px"></p>
+<p><label><input type="checkbox" id="box" onchange="Host.say('box ' + this.checked)"> Web box</label></p>
+<p><a href="https://fixture.invalid/taken">Web link</a></p>
+<div id="out">idle</div>
+<script>document.getElementById('code').addEventListener('input', e => Host.say('typed ' + e.target.value));</script>
+</body></html>"""
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun create(context: Context, viewId: Int, args: Any?): PlatformView {
+        val web = WebView(context)
+        web.settings.javaScriptEnabled = true
+        web.addJavascriptInterface(object {
+            @JavascriptInterface
+            fun say(what: String) { Log.i(TAG, "fixture-kt webview said=$what") }
+        }, "Host")
+        web.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView, url: String?) { Log.i(TAG, "fixture-kt webview finished=${view.title}") }
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                Log.i(TAG, "fixture-kt webview asked=${request.url}")
+                return true
+            }
+        }
+        web.loadDataWithBaseURL(null, PAGE, "text/html", "utf-8", null)
+        return object : PlatformView {
+            override fun getView(): View = web
+            override fun dispose() {
+                web.destroy()
+                Log.i(TAG, "fixture-kt webview disposed")
+            }
         }
     }
 }

@@ -138,6 +138,8 @@ public class ShadowSimCookieManager extends ShadowCookieManager {
     @Override
     public void setCookie(String url, String value, ValueCallback<Boolean> callback) {
       boolean stored = storeCookie(url, value);
+      // The browser behind WebView has its own jar: what the app sets is put there too (when one runs).
+      if (stored && url != null) dev.apksim.web.WebPage.setCookie(url, value);
       if (callback != null) callback.onReceiveValue(stored);
     }
 
@@ -241,6 +243,9 @@ public class ShadowSimCookieManager extends ShadowCookieManager {
     @Override
     public String getCookie(String url, boolean privateBrowsing) {
       if (url == null) return null;
+      // What pages set is in the browser's jar (a sign-in a page made, read by the app): asked there while one runs.
+      String fromBrowser = dev.apksim.web.WebPage.cookies(url);
+      if (fromBrowser != null) return fromBrowser;
       ParsedUrl u = parseUrl(url);
       if (u == null) return null;
       boolean isHttps = "https".equalsIgnoreCase(u.scheme);
@@ -295,6 +300,9 @@ public class ShadowSimCookieManager extends ShadowCookieManager {
         removed = !store.isEmpty();
         store.clear();
         deleteStoreFile();
+      }
+      if (dev.apksim.web.Engine.available()) {
+        dev.apksim.web.WebPage.clearCookies(RuntimeEnvironment.getApplication().getDataDir());
       }
       if (callback != null) callback.onReceiveValue(removed);
     }

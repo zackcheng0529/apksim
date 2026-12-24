@@ -609,6 +609,46 @@ def hybridview():
     return native_view("hybridview", 0xFF80AB)
 
 
+@case
+def webview():
+    """A WebView as the webview_flutter package shows one, with a page of the app's own (no network). Needs a browser
+    engine (docs/internals/web-engine.md): without one the case says so and passes nothing."""
+    if not (os.environ.get("APKSIM_WEB_ENGINE") or (ROOT / "work/runtime/web-engine").exists()):
+        raise Failed("no browser engine: set APKSIM_WEB_ENGINE or install work/runtime/web-engine")
+    app.open("webview")
+    app.mark = app.opened
+    app.wait(r"fixture webview created=", 5, "the platform view's creation")
+    want(app.wait(r"fixture-kt webview finished=(.*)", 15, "the client's onPageFinished").group(1).strip(), "Fixture page", "the page's title")
+
+    def nodes(text, seconds=5):
+        end = time.time() + seconds
+        while True:
+            n = app.cmd("nodes")
+            if text in n or time.time() > end:
+                return n
+            time.sleep(0.2)
+    n = nodes('text="Web heading" role="heading 1"')
+    for part in ('text="Web heading" role="heading 1"', 'text="Web button" role="Button"', 'hint="Web field" role="EditText"',
+                 'password-field', 'text="Web box" role="CheckBox"', 'desc="Flutter above the page"'):
+        if part not in n:
+            raise Failed(f"nodes lacks {part}: {n[:600]}")
+    app.here(); app.cmd("tap-text Web button")
+    want(app.wait(r"fixture-kt webview said=(.*)", 5, "the page's call into the app").group(1).strip(), "button", "said")
+    app.here(); app.cmd("tap-text Web field"); time.sleep(0.5); app.cmd("type hi")
+    app.wait(r"fixture-kt webview said=typed hi\b", 5, "typing into the page's field")
+    app.here(); app.cmd("tap-text Web box")
+    app.wait(r"fixture-kt webview said=box true", 5, "the checkbox")
+    app.here(); app.cmd("tap-text Web link")
+    want(app.wait(r"fixture-kt webview asked=(.*)", 5, "shouldOverrideUrlLoading").group(1).strip(), "https://fixture.invalid/taken", "asked")
+    n = nodes('text="hi"')
+    if 'text="hi" hint="Web field"' not in n or 'text="clicked"' not in n or "Web heading" not in n:
+        raise Failed(f"after the taps: {n[:600]}")
+    p = app.shot("webview")
+    drawn = p.count(0xFFE082, 4)
+    return "content, a call into the app, typing, a checkbox and a link the app took" + (
+        "; the page is drawn" if drawn > 200000 else f"; NOT DRAWN ({drawn} px of the page's background)")
+
+
 def external_texture(kind):
     app.open(f"texture?kind={kind}", f"texture-{kind}")
     app.mark = app.opened
