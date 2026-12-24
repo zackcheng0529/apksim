@@ -56,6 +56,19 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   with the sample taken before the branch). Not done: a fix. It belongs in the translation to Metal (a sample hoisted out of
   the branch, or explicit gradients), which apksim does not own, and rewriting the app's shaders in `nativegl.c` was not tried.
 
+- **`am force-stop` does not end the app's native state (2026-12-24, found, not fixed):** a device kills the process;
+  here the instance stays, the Flutter engine is destroyed and the next start makes a new one in the same process,
+  with the app's native libraries as they were. A Flutter app using Realm that begins an asynchronous write at start
+  (`writeAsync` on its splash page) and is stopped within about 2 s (a test tool opens the app, then stops and starts
+  it for the test) leaves that write's lock held by the dead isolate: every later start waits on its splash for
+  good. One `librealm_dart.so` mapping and one set of lock files show the database object is shared across the
+  lives; a `memory critical` (a Dart collection, in case the dead isolate's handles only needed finalizing) does not
+  free it. Reproduced by hand: `am start`, 2 s, `am force-stop`, `am start`. A stop after the app has settled does
+  not show it, which is why suites whose cases start on an empty database pass. The faithful fix is a new process, as
+  `pm clear` gives (`Restarts.clearData`, now between two adb commands: adb.md), but a test tool starts its screen
+  recording before that stop, and a recording does not carry over a relaunch (`Mp4Recorder` leaves a `.part`), so
+  every case would lose its video: the recording has to survive the relaunch first (close the file at `leave`,
+  continue in the new process, join at `record stop`). Until then such cases need a device.
 - **Frame pacing to a strict 120 Hz:** remaining stragglers come from CPU raster (~6-7 ms for busy full-screen
   frames, single core) and GPU wait on heavy shaders. Not yet tried: zero-copy GPU output (render into Bitmap memory).
   Measured 2026-12-13 (hwui-gpu-spike.md): that raster cost is the owner's effect screens only (5-9 ms). On the test
